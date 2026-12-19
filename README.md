@@ -1,0 +1,87 @@
+# x11-rtmp
+
+[English](README.md) | [简体中文](README.zh-CN.md)
+
+Lightweight Linux X11 RTMP desktop streamer with built-in proxy, VAAPI, and multi-channel audio mixer.
+
+<p align="center">
+  <img src="docs/screenshots/video.png" alt="Video tab" width="48%" />
+  <img src="docs/screenshots/audio.png" alt="Audio tab" width="48%" />
+  <img src="docs/screenshots/connection.png" alt="Connection tab" width="48%" />
+  <img src="docs/screenshots/logs.png" alt="Logs tab" width="48%" />
+</p>
+
+## Requirements
+
+- Linux with an **X11** desktop session
+  - A compositing window manager is needed for the transparent capture border and circular camera overlay
+- System Python 3 (`<= 3.12`), GTK 3, FFmpeg, PulseAudio or PipeWire
+
+<details>
+<summary>Ubuntu / Debian install command</summary>
+
+```sh
+sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
+  ffmpeg x11-xserver-utils wmctrl x11-utils pulseaudio-utils \
+  libzmq5 libx11-6 fonts-dejavu-mono
+```
+
+</details>
+
+## Features
+
+- **Video**
+  - GPU hardware encoding with automatic CPU fallback
+  - Mid-stream monitor or window hot-switching
+  - Capture border (optional)
+  - One-click BRB (Be Right Back) with custom image (optional)
+  - Live timestamp overlay (optional)
+  - Circular camera bubble (optional)
+- **Audio**
+  - Multi-channel desktop and microphone mixing
+  - Live volume meters and 0–150% per-channel control
+  - Auto volume balance (optional)
+    - Dynamically levels channel loudness
+    - Ducks background audio when speaking
+  - Auto-mute on BRB (optional)
+- **Network & Proxy**
+  - SOCKS5 / HTTP proxy and direct RTMP
+  - Real-flow network health indicator
+  - Automatic reconnect on disconnect
+- **Languages**
+  - English
+  - Simplified Chinese
+
+## Quick Start
+
+1. Install dependencies and launch the app:
+   ```sh
+   ./x11-rtmp
+   ```
+   - Optional: run `./install-launcher.sh` to add an application menu entry
+2. Configure connection:
+   1. Open **Connection**
+   2. Enter RTMP server URL (e.g. PeerTube: `rtmp://peertube.example.com:1935/live`)
+   3. Enter stream key
+   4. Select `SOCKS5`, `HTTP`, or `Direct`
+3. Select sources:
+   1. Open **Video** and pick a screen or window
+   2. Open **Audio** and enable desired channels
+4. Start streaming:
+   1. Click **Start Stream**
+   2. Toggle **BRB**, **Timestamp**, **Mute**, **Camera**, or switch sources anytime
+5. Camera bubble controls:
+   1. Left-drag to move
+   2. Scroll to resize
+   3. Right-click for menu (mirror, border, size, pause, close)
+
+## Keyboard Navigation
+
+- `Tab` / `Shift+Tab`: move focus across controls
+- `Alt+1`–`Alt+4`: switch directly to `Video`, `Audio`, `Connection`, or `Logs`
+- Arrow keys / `Space` / `Enter`: switch tabs inside the tab bar, adjust sliders, toggle switches, or open menus
+- Audio percentage box: click to type a number (`0–150`), or hover and scroll (`±5%`)
+
+## License
+
+[MIT](LICENSE)
