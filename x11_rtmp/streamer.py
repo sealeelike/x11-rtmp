@@ -8,7 +8,7 @@ from pathlib import Path
 from .audio_mixer import AudioMixer
 from .brb import image_path
 from .capture import Capture, enlarge_pipe, ffmpeg_env
-from .config import ROOT
+from .config import CONFIG
 from .i18n import t
 from .proxy_bridge import Bridge
 from .telemetry import Telemetry
@@ -98,7 +98,8 @@ class Stream:
         self.capture = Capture(self.dimensions, config.fps, self.events, pixel_format(self.encoder))
         self.requests = queue.SimpleQueue()
         self.closed = threading.Event()
-        self.work = tempfile.TemporaryDirectory(dir=ROOT)
+        CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self.work = tempfile.TemporaryDirectory(dir=CONFIG.parent)
         self.control = Control(self.work.name)
         self.bridge = self.proc = None
         self.mixer = AudioMixer(initial.pop('mute', config.mute))

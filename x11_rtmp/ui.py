@@ -855,7 +855,7 @@ class Window(Gtk.Window):
 
     def show_brb(self, name):
         path = brb.image_path(name)
-        self.brb_image = str(path.relative_to(ROOT))
+        self.brb_image = str(brb.DEFAULT) if path == ROOT / brb.DEFAULT else str(path)
         self.update_filename()
         try:
             loader = GdkPixbuf.PixbufLoader.new_with_type('png')

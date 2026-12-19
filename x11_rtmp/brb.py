@@ -5,18 +5,20 @@ import tempfile
 from pathlib import Path
 
 from .capture import ffmpeg_env
-from .config import ROOT
+from .config import CONFIG, ROOT
 from .i18n import t
 
 DEFAULT = Path('assets/brb-default.png')
-DIRECTORY = Path('assets/brb')
+LEGACY_DIRECTORY = Path('assets/brb')
 EXTENSIONS = ('.png', '.jpg', '.jpeg', '.webp')
 
 
 def image_path(name):
     path = Path(name)
-    if path.parent == DIRECTORY and path.suffix.lower() in EXTENSIONS and (ROOT / path).is_file():
-        return ROOT / path
+    if path.parent == LEGACY_DIRECTORY:
+        path = ROOT / path
+    if path.is_absolute() and path.suffix.lower() in EXTENSIONS and path.is_file():
+        return path
     return ROOT / DEFAULT
 
 
@@ -32,8 +34,8 @@ def import_image(source):
     source = Path(source)
     if source.suffix.lower() not in EXTENSIONS or not source.is_file():
         raise ValueError(t('unsupported_image'))
-    directory = ROOT / DIRECTORY
-    directory.mkdir(parents=True, exist_ok=True)
+    directory = CONFIG.parent / 'brb'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     with tempfile.NamedTemporaryFile(dir=directory, suffix=source.suffix, delete=False) as tmp:
         try:
             with source.open('rb') as src:
@@ -44,4 +46,4 @@ def import_image(source):
             os.replace(tmp.name, directory / source.name)
         finally:
             Path(tmp.name).unlink(missing_ok=True)
-    return str(DIRECTORY / source.name)
+    return str(directory / source.name)

@@ -67,11 +67,9 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ## 快速上手
 
-1. 安装上方依赖并启动程序：
-   ```sh
-   ./x11-rtmp
-   ```
-   - 可选：运行 `./install-launcher.sh` 添加到系统应用菜单
+1. 安装并启动：
+   - Ubuntu / Debian：从 [Releases](https://github.com/sealeelike/x11-rtmp/releases) 下载 `.deb`，运行 `sudo apt install ./x11-rtmp_*.deb`
+   - 或安装上方依赖后从源码运行：`./x11-rtmp`（可选运行 `./install-launcher.sh` 添加应用菜单）
 2. 配置推流连接：
    1. 打开 **连接** 页
    2. 填入 RTMP 服务器地址（以 PeerTube 为例：`rtmp://peertube.example.com:1935/live`）

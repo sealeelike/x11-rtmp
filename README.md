@@ -67,11 +67,9 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ## Quick Start
 
-1. Install dependencies and launch the app:
-   ```sh
-   ./x11-rtmp
-   ```
-   - Optional: run `./install-launcher.sh` to add an application menu entry
+1. Install and launch:
+   - Ubuntu / Debian: download the `.deb` from [Releases](https://github.com/sealeelike/x11-rtmp/releases) and run `sudo apt install ./x11-rtmp_*.deb`
+   - Or run from source after installing dependencies above: `./x11-rtmp` (`./install-launcher.sh` adds a menu entry)
 2. Configure connection:
    1. Open **Connection**
    2. Enter RTMP server URL (e.g. PeerTube: `rtmp://peertube.example.com:1935/live`)

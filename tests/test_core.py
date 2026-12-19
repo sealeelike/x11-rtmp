@@ -155,12 +155,19 @@ class ConfigTest(unittest.TestCase):
         self.assertNotIn('message', vars(Config()))
         default = ROOT / 'assets/brb-default.png'
         self.assertEqual(brb.image_path('assets/brb/missing.png'), default)
-        with tempfile.TemporaryDirectory(dir=ROOT) as d, patch.object(brb, 'ROOT', Path(d)):
-            name = brb.import_image(default)
-            expected = Path(d) / 'assets/brb/brb-default.png'
-            self.assertEqual(brb.image_path(name), expected)
+        with tempfile.TemporaryDirectory() as d, patch.object(brb, 'ROOT', Path(d)):
+            config = Path(d) / 'user/config.json'
+            with patch.object(brb, 'CONFIG', config):
+                name = brb.import_image(default)
+            expected = config.parent / 'brb/brb-default.png'
+            save(Config(brb_image=name), config)
+            self.assertEqual(brb.image_path(load(config).brb_image), expected)
             self.assertEqual(expected.read_bytes(), default.read_bytes())
-            expected.unlink()
+            legacy = Path(d) / 'assets/brb/card.png'
+            legacy.parent.mkdir(parents=True)
+            expected.rename(legacy)
+            self.assertEqual(brb.image_path('assets/brb/card.png'), legacy)
+            self.assertEqual(brb.image_path(str(legacy)), legacy)
             self.assertEqual(brb.image_path(name), Path(d) / 'assets/brb-default.png')
 
     def test_validation(self):
