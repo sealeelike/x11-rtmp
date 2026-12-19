@@ -27,27 +27,34 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ## Features
 
-- **Video**
-  - GPU hardware encoding with automatic CPU fallback
-  - Mid-stream monitor or window hot-switching
-  - Capture border (optional)
-  - One-click BRB (Be Right Back) with custom image (optional)
-  - Live timestamp overlay (optional)
-  - Circular camera bubble (optional)
-- **Audio**
-  - Multi-channel desktop and microphone mixing
-  - Live volume meters and 0–150% per-channel control
-  - Auto volume balance (optional)
-    - Dynamically levels channel loudness
-    - Ducks background audio when speaking
-  - Auto-mute on BRB (optional)
-- **Network & Proxy**
-  - SOCKS5 / HTTP proxy and direct RTMP
-  - Real-flow network health indicator
-  - Automatic reconnect on disconnect
-- **Languages**
-  - English
-  - Simplified Chinese
+### Video
+
+- GPU hardware encoding with automatic CPU fallback
+- Mid-stream monitor or window hot-switching
+- Capture border (optional)
+- One-click BRB (Be Right Back) with custom image (optional)
+- Live timestamp overlay (optional)
+- Circular camera bubble (optional)
+
+### Audio
+
+- Multi-channel desktop and microphone mixing
+- Live volume meters and 0–150% per-channel control
+- Auto volume balance (optional)
+  - Dynamically levels channel loudness
+  - Ducks background audio when speaking
+- Auto-mute on BRB (optional)
+
+### Network & Proxy
+
+- SOCKS5 / HTTP proxy and direct RTMP
+- Real-flow network health indicator
+- Automatic reconnect on disconnect
+
+### Languages
+
+- English
+- Simplified Chinese
 
 <p align="center">
   <img src="docs/screenshots/video.png" alt="Video tab" width="48%" valign="top" />
