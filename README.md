@@ -27,6 +27,15 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ## Features
 
+<p align="center">
+  <img src="docs/screenshots/video.png" alt="Video tab" width="48%" valign="top" />
+  <img src="docs/screenshots/audio.png" alt="Audio tab" width="48%" valign="top" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/connection.png" alt="Connection tab" width="48%" valign="top" />
+  <img src="docs/screenshots/logs.png" alt="Logs tab" width="48%" valign="top" />
+</p>
+
 ### Video
 
 - GPU hardware encoding with automatic CPU fallback
@@ -55,15 +64,6 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 - English
 - Simplified Chinese
-
-<p align="center">
-  <img src="docs/screenshots/video.png" alt="Video tab" width="48%" valign="top" />
-  <img src="docs/screenshots/audio.png" alt="Audio tab" width="48%" valign="top" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/connection.png" alt="Connection tab" width="48%" valign="top" />
-  <img src="docs/screenshots/logs.png" alt="Logs tab" width="48%" valign="top" />
-</p>
 
 ## Quick Start
 

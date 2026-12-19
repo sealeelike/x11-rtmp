@@ -27,6 +27,15 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ## 功能特性
 
+<p align="center">
+  <img src="docs/screenshots/video.png" alt="画面页" width="48%" valign="top" />
+  <img src="docs/screenshots/audio.png" alt="音频页" width="48%" valign="top" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/connection.png" alt="连接页" width="48%" valign="top" />
+  <img src="docs/screenshots/logs.png" alt="日志页" width="48%" valign="top" />
+</p>
+
 ### 画面
 
 - GPU 硬件编码（不支持时自动回退 CPU）
@@ -55,15 +64,6 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 - 中文
 - English
-
-<p align="center">
-  <img src="docs/screenshots/video.png" alt="画面页" width="48%" valign="top" />
-  <img src="docs/screenshots/audio.png" alt="音频页" width="48%" valign="top" />
-</p>
-<p align="center">
-  <img src="docs/screenshots/connection.png" alt="连接页" width="48%" valign="top" />
-  <img src="docs/screenshots/logs.png" alt="日志页" width="48%" valign="top" />
-</p>
 
 ## 快速上手
 
