@@ -5,10 +5,7 @@
 轻量 Linux X11 桌面 RTMP 推流器，内置代理转发、VAAPI 硬编与多通道音频混音。
 
 <p align="center">
-  <img src="docs/screenshots/video.png" alt="画面页" width="48%" />
-  <img src="docs/screenshots/audio.png" alt="音频页" width="48%" />
-  <img src="docs/screenshots/connection.png" alt="连接页" width="48%" />
-  <img src="docs/screenshots/logs.png" alt="日志页" width="48%" />
+  <img src="docs/screenshots/overview.png" alt="X11 RTMP 总览" width="100%" />
 </p>
 
 ## 环境要求
@@ -51,6 +48,15 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 - **多语言**
   - 中文
   - English
+
+<p align="center">
+  <img src="docs/screenshots/video.png" alt="画面页" width="48%" valign="top" />
+  <img src="docs/screenshots/audio.png" alt="音频页" width="48%" valign="top" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/connection.png" alt="连接页" width="48%" valign="top" />
+  <img src="docs/screenshots/logs.png" alt="日志页" width="48%" valign="top" />
+</p>
 
 ## 快速上手
 

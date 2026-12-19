@@ -5,10 +5,7 @@
 Lightweight Linux X11 RTMP desktop streamer with built-in proxy, VAAPI, and multi-channel audio mixer.
 
 <p align="center">
-  <img src="docs/screenshots/video.png" alt="Video tab" width="48%" />
-  <img src="docs/screenshots/audio.png" alt="Audio tab" width="48%" />
-  <img src="docs/screenshots/connection.png" alt="Connection tab" width="48%" />
-  <img src="docs/screenshots/logs.png" alt="Logs tab" width="48%" />
+  <img src="docs/screenshots/overview.png" alt="X11 RTMP overview" width="100%" />
 </p>
 
 ## Requirements
@@ -51,6 +48,15 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 - **Languages**
   - English
   - Simplified Chinese
+
+<p align="center">
+  <img src="docs/screenshots/video.png" alt="Video tab" width="48%" valign="top" />
+  <img src="docs/screenshots/audio.png" alt="Audio tab" width="48%" valign="top" />
+</p>
+<p align="center">
+  <img src="docs/screenshots/connection.png" alt="Connection tab" width="48%" valign="top" />
+  <img src="docs/screenshots/logs.png" alt="Logs tab" width="48%" valign="top" />
+</p>
 
 ## Quick Start
 
