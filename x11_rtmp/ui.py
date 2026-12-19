@@ -733,7 +733,6 @@ class Window(Gtk.Window):
             buf.create_tag(level, weight=Pango.Weight.BOLD, scale=.92)
         self.logview.connect('style-updated', self.log_colors)
         self.log_colors(self.logview)
-        self.log_end = buf.create_mark(None, buf.get_end_iter(), False)
         self.clear_log.connect('clicked', lambda *_: buf.set_text(''))
         self.log_scroll = scrolled(self.logview)
         self.log_scroll.get_vadjustment().connect('changed', self.scroll_log)
@@ -767,7 +766,8 @@ class Window(Gtk.Window):
 
     def scroll_log(self, *_):
         if self.auto_scroll.get_active() and self.stack.get_visible_child() is self.logs:
-            self.logview.scroll_to_mark(self.log_end, 0, True, 0, 1)
+            adj = self.log_scroll.get_vadjustment()
+            adj.set_value(max(adj.get_lower(), adj.get_upper() - adj.get_page_size()))
 
     def build_settings(self):
         cfg = self.cfg

@@ -822,6 +822,54 @@ class WindowTest(unittest.TestCase):
         w.clear_log.clicked()
         self.assertEqual(w.logview.get_buffer().get_char_count(), 0)
 
+    def test_logs_viewport_after_tab_switch(self):
+        w = self.window
+        adj = w.log_scroll.get_vadjustment()
+        for i in range(60):
+            w.log(f'{i} ' + 'wrapped message ' * 10)
+        for tab in ('connection', 'video', 'audio'):
+            with self.subTest(tab=tab):
+                w.stack.set_visible_child_name(tab)
+                settle()
+                height = w.get_size().height
+                w.tab_heights['logs'] = height + 150
+                w.stack.set_visible_child(w.logs)
+                settle()
+                self.assertGreater(w.get_size().height, height)
+                self.assertAlmostEqual(adj.get_page_size(), w.logview.get_visible_rect().height, delta=2)
+                adj.set_value(adj.get_upper())
+                rect = w.logview.get_visible_rect()
+                y, line_height = w.logview.get_line_yrange(w.logview.get_buffer().get_end_iter())
+                self.assertAlmostEqual(rect.y + rect.height, y + line_height, delta=2)
+
+    def test_logs_auto_scroll_pruning(self):
+        w = self.window
+        w.stack.set_visible_child(w.logs)
+        settle()
+        adj = w.log_scroll.get_vadjustment()
+        buf = w.logview.get_buffer()
+        for i in range(210):
+            w.log(str(i))
+        settle()
+        self.assertEqual(buf.get_line_count(), 200)
+        self.assertAlmostEqual(adj.get_value(), adj.get_upper() - adj.get_page_size(), delta=2)
+        w.log('wrapped message ' * 20)
+        settle()
+        self.assertAlmostEqual(adj.get_value(), adj.get_upper() - adj.get_page_size(), delta=2)
+        w.auto_scroll.set_active(False)
+        adj.set_value(200)
+        _, removed_height = w.logview.get_line_yrange(buf.get_start_iter())
+        w.log('keep position while pruning')
+        settle()
+        self.assertAlmostEqual(adj.get_value(), 200 - removed_height, delta=2)
+        w.auto_scroll.set_active(True)
+        settle()
+        self.assertAlmostEqual(adj.get_value(), adj.get_upper() - adj.get_page_size(), delta=2)
+        w.clear_log.clicked()
+        w.log('short')
+        settle()
+        self.assertEqual(adj.get_value(), adj.get_lower())
+
     def log_text(self):
         buf = self.window.logview.get_buffer()
         return buf.get_text(*buf.get_bounds(), False)
