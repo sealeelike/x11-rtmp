@@ -93,6 +93,12 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 - Arrow keys / `Space` / `Enter`: switch tabs inside the tab bar, adjust sliders, toggle switches, or open menus
 - Audio percentage box: click to type a number (`0–150`), or hover and scroll (`±5%`)
 
+## Limitations
+
+- X11 only (Wayland is not supported)
+- Camera bubble defaults to `/dev/video0`; no in-app camera picker yet (edit `camera_device` in `~/.config/x11-rtmp/config.json`)
+- Python 3.13+ is not yet supported
+
 ## License
 
 [MIT](LICENSE)
