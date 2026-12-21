@@ -1077,6 +1077,50 @@ class WindowTest(unittest.TestCase):
         self.assertEqual(w.state.get_text(), '待机')
         self.assertTrue(w.connection.get_sensitive() and w.video.get_sensitive())
 
+    def test_stop_drains_with_live_telemetry(self):
+        w = self.window
+        s = self.start_fake()
+        w.start.clicked()
+        s.stop_async.assert_called_once_with()
+        self.assertEqual((w.state.get_text(), w.start.get_label()), ('正在停止', '强制停止'))
+        self.assertTrue(w.start.is_sensitive())
+        self.assertFalse(any(control.is_sensitive() for control in (w.brb, w.screen, w.audio, w.stamp, w.mute)))
+        w.language_buttons['en'].set_active(True)
+        self.assertEqual((w.state.get_text(), w.start.get_label()), ('Stopping', 'Force Stop'))
+        s.proc.poll.return_value = 0
+        s.bridge.sample.return_value = FlowSample(1000000, 23000000, 10000, 32, 1, 0)
+        self.assertTrue(w.tick())
+        self.assertEqual([v.get_text() for v in w.values[:3]], ['1.00 Mbps', '23.0 MB', '32 ms'])
+        self.assertFalse(w.retry_timer or w.border.get_visible())
+        s.bridge.sample.return_value = FlowSample(80000, 23010000, 0, 0, 1, 0)
+        s.stop_thread.is_alive.return_value = s.timed_out = False
+        self.assertFalse(w.tick())
+        self.assertEqual((w.state.get_text(), w.start.get_label()), ('Standby', 'Start Stream'))
+        self.assertEqual(w.values[2].get_text(), '0 ms')
+        self.assertTrue(all(control.is_sensitive() for control in (w.start, w.brb, w.screen, w.audio)))
+        s.close_async.assert_not_called()
+        self.assertFalse(w.poll or w.stream)
+
+    def test_force_stop_during_drain(self):
+        w = self.window
+        s = self.start_fake()
+        w.start.clicked()
+        w.start.clicked()
+        s.close_async.assert_called_once_with()
+        s.stop_thread.is_alive.return_value = s.timed_out = False
+        w.tick()
+        self.assertTrue(w.start.is_sensitive())
+        self.assertEqual(w.state_key, 'standby')
+        self.assertIn('Force stopping stream', self.log_text())
+
+    def test_destroy_during_drain(self):
+        w = self.window
+        s = self.start_fake()
+        w.start.clicked()
+        w.destroy()
+        s.close_async.assert_called_once_with()
+        self.assertFalse(w.stream or w.poll or w.retry_timer)
+
     def test_manual_stop_never_reconnects(self):
         w = self.window
         s = self.start_fake()

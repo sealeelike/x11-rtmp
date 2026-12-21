@@ -264,6 +264,18 @@ class BridgeTest(unittest.TestCase):
             meter.record(produced=10)
             self.assertEqual(meter.sample(10).send_stall_ms, 0)
 
+    def test_upload_counts_kernel_drain_without_more_writes(self):
+        with patch('x11_rtmp.proxy_bridge.time.monotonic', return_value=0) as clock:
+            meter = FlowMeter(8000)
+            meter.record(produced=3000, sent=3000)
+            for second in (1, 2, 3):
+                clock.return_value = second
+                remaining = 3000 - second * 1000
+                flow = meter.sample(remaining, unacked=remaining)
+                self.assertEqual(flow.total, second * 1000)
+                self.assertEqual(flow.recent_bps, 8000)
+                self.assertEqual(flow.send_queue_ms, remaining)
+
     def test_transports(self):
         for mode in ('socks5', 'http', 'direct'):
             with self.subTest(mode=mode), socket.create_server(('127.0.0.1', 0)) as server:
@@ -294,6 +306,29 @@ class BridgeTest(unittest.TestCase):
                     bridge.close()
                 self.assertFalse(bridge.thread.is_alive())
 
+    def test_client_eof_drains_pending_and_tcp_queue(self):
+        with socket.create_server(('127.0.0.1', 0)) as server:
+            server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            bridge = Bridge(server.getsockname())
+            self.addCleanup(bridge.close)
+            with socket.create_connection(('127.0.0.1', bridge.port), 3) as src, server.accept()[0] as dest:
+                dest.settimeout(3)
+                src.sendall(b'hello')
+                self.assertEqual(receive(dest, 5), b'hello')
+                bridge.upstream.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+                payload = os.urandom(200000)
+                src.sendall(payload)
+                src.shutdown(socket.SHUT_WR)
+                self.assertFalse(bridge.done.wait(.2))
+                self.assertGreater(len(bridge.pending), 0)
+                self.assertEqual(receive(dest, len(payload)), payload)
+                self.assertEqual(dest.recv(1), b'')
+                self.assertTrue(bridge.done.wait(1))
+                self.assertFalse(bridge.error)
+                flow = bridge.sample()
+                self.assertEqual(flow.total, 5 + len(payload))
+                self.assertEqual(flow.queued_bytes, 0)
+
     def test_backpressure(self):
         with socket.create_server(('127.0.0.1', 0)) as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
@@ -301,11 +336,21 @@ class BridgeTest(unittest.TestCase):
             try:
                 with socket.create_connection(('127.0.0.1', bridge.port), 2) as source, server.accept()[0]:
                     source.sendall(bytes(900000))
+                    source.shutdown(socket.SHUT_WR)
                     time.sleep(.25)
                     flow = bridge.sample()
                     self.assertGreater(flow.queued_bytes, 100000)
                     self.assertGreater(flow.send_queue_ms, 0)
                     self.assertGreater(flow.send_stall_ms, 0)
+                    start = time.monotonic()
+                    bridge.close()
+                    self.assertLess(time.monotonic() - start, .5)
+                    self.assertFalse(bridge.thread.is_alive())
+                    self.assertGreater(bridge.total, flow.total)
+                    closed = bridge.sample()
+                    self.assertEqual(closed.total, flow.total)
+                    self.assertEqual(closed.recent_bps, 0)
+                    self.assertEqual(closed.queued_bytes, len(bridge.pending))
             finally:
                 bridge.close()
 

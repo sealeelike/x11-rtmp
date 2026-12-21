@@ -80,6 +80,19 @@ class BrbTest(unittest.TestCase):
             read(proc, *args)
         self.cap.read = record
 
+    def test_force_stop_while_waiting_for_bridge(self):
+        stream = self.stream
+        stream.bridge.done.is_set.return_value = False
+        worker = stream.stop_async()
+        self.assertEqual(stream.proc.wait(timeout=1), 0)
+        self.assertTrue(worker.is_alive())
+        stream.bridge.close.assert_not_called()
+        stream.close_async()
+        worker.join(1)
+        self.assertFalse(worker.is_alive())
+        self.assertFalse(stream.timed_out)
+        stream.bridge.close.assert_called_once_with()
+
     def test_switch_and_ack_order(self):
         s, cap = self.stream, self.cap
         self.feeder.assert_not_called()

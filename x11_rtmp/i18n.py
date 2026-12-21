@@ -27,6 +27,7 @@ _MESSAGES = {
     'starting': ('初始化', 'Starting'), 'offline': ('断开', 'Offline'),
     'poor': ('较差', 'Poor'), 'fair': ('一般', 'Fair'),
     'good': ('良好', 'Good'), 'excellent': ('优秀', 'Excellent'),
+    'stopping': ('正在停止', 'Stopping'), 'force_stop': ('强制停止', 'Force Stop'),
     'start': ('开始直播', 'Start Stream'), 'stop': ('停止直播', 'Stop Stream'),
     'brb': ('暂离 (BRB)', 'BRB'), 'resume': ('恢复画面', 'Resume'),
     'brb_tip': ('用 BRB 图片替换直播画面', 'Show the BRB image instead of live video'),

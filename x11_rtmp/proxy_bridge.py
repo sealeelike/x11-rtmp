@@ -91,16 +91,21 @@ class FlowMeter:
         if sent or self.progress is None:
             self.progress = now
 
-    def sample(self, queued):
+    def sample(self, queued, unacked=0):
         now = time.monotonic()
         self.expire(now)
-        bps = (self.total - self.previous) * 8 / max(.001, now - self.last_sample)
-        self.previous, self.last_sample = self.total, now
+        # send() only hands bytes to TCP. Count them as uploaded as the
+        # kernel queue drains, even after the encoder has stopped writing.
+        uploaded = self.previous if unacked is None else max(self.previous, self.total - unacked)
+        bps = (uploaded - self.previous) * 8 / max(.001, now - self.last_sample)
+        if uploaded > self.previous and self.previous and unacked:
+            self.progress = now
+        self.previous, self.last_sample = uploaded, now
         if not queued:
             self.progress = None
         stall = (now - self.progress) * 1000 if self.progress is not None else 0
         ratio = min(1., self.sent / self.produced) if self.produced else None
-        return FlowSample(bps, self.total, queued, queued * 8000 / max(bps, self.target_bps), ratio, stall)
+        return FlowSample(bps, uploaded, queued, queued * 8000 / max(bps, self.target_bps), ratio, stall)
 
 
 class Bridge:
@@ -112,6 +117,7 @@ class Bridge:
         self.done = threading.Event()
         self.error = False
         self.upstream = None
+        self.drained = False
         self.pending = bytearray()
         self.flow = FlowMeter(target_bps)
         self.lock = threading.Lock()
@@ -124,18 +130,19 @@ class Bridge:
 
     def sample(self):
         with self.lock:
-            queued = len(self.pending)
-            if self.upstream is not None:
+            unacked = 0
+            if self.upstream is not None and not self.drained:
                 try:
-                    queued += out_queue(self.upstream)
+                    unacked = out_queue(self.upstream)
                 except (OSError, ValueError):
-                    pass
-            return self.flow.sample(queued)
+                    # Losing the socket doesn't confirm delivery of the TCP queue.
+                    unacked = None
+            return self.flow.sample(len(self.pending) + (unacked or 0), unacked)
 
     def close(self):
         self.done.set()
         remote = self.upstream
-        if remote is not None:
+        if remote is not None and self.thread.is_alive():
             try:
                 remote.shutdown(socket.SHUT_RDWR)
             except OSError:
@@ -174,8 +181,22 @@ class Bridge:
         remote.setblocking(False)
         eof = set()
         while not self.done.is_set():
-            # Flush any bytes already accepted before propagating EOF.
-            if any(not buffers[peer[s]] for s in eof):
+            if client in eof and not self.pending:
+                # FIN follows the last write. Keep the socket observable until
+                # the peer acknowledges the tail or Stream cancels the drain.
+                remote.shutdown(socket.SHUT_WR)
+                while out_queue(remote):
+                    if self.done.wait(.05):
+                        return
+                    try:
+                        if not remote.recv(65536):
+                            self.drained = not out_queue(remote)
+                            return
+                    except BlockingIOError:
+                        continue
+                self.drained = True
+                return
+            if remote in eof and client not in eof and not buffers[client]:
                 return
             reads = [peer[s] for s, buf in buffers.items() if len(buf) < 262144 and peer[s] not in eof]
             writes = [s for s, buf in buffers.items() if buf]
@@ -191,9 +212,12 @@ class Bridge:
                     with self.lock:
                         self.pending.extend(chunk)
                         self.flow.record(produced=len(chunk))
-                else:
+                elif client not in eof:
                     buffers[client].extend(chunk)
             for s in writable:
+                if s is client and client in eof:
+                    buffers[client].clear()
+                    continue
                 try:
                     with self.lock:
                         n = s.send(buffers[s])

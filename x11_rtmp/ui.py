@@ -518,7 +518,7 @@ class Window(Gtk.Window):
         self.state.set_text(t(self.state_key))
         self.health.set_text(self.signal.level.label)
         self.inspector.set_tooltip_text(translated(self.health_details) or self.signal.level.label)
-        self.start.set_label(t('start' if self.state_key == 'standby' else 'stop'))
+        self.update_start_label()
         self.update_brb_button()
         self.update_filename()
         self.copy_log.set_label(t('copied' if self.copy_timer else 'copy'))
@@ -677,7 +677,8 @@ class Window(Gtk.Window):
         auto = self.cfg.audio_auto_balance
         self.update_audio_summary(names)
         self.sync_mute()
-        visible = bool(names) and self.stack.get_visible_child() is self.audio and not self.destroyed
+        stopping = self.state_key == 'stopping'
+        visible = bool(names) and self.stack.get_visible_child() is self.audio and not (self.destroyed or stopping)
         if visible and not self.stream and not self.retries:
             if not self.audio_preview:
                 self.audio_preview = AudioMixer()
@@ -685,7 +686,7 @@ class Window(Gtk.Window):
         else:
             self.stop_preview()
         mixer = self.stream.mixer if self.stream else self.audio_preview
-        if mixer:
+        if mixer and not stopping:
             mixer.configure(names, self.cfg.audio_volumes, auto)
         if visible and not self.meter_timer:
             self.meter_timer = GLib.timeout_add(60, self.update_meters)
@@ -959,7 +960,7 @@ class Window(Gtk.Window):
 
     def apply_devices(self, monitors, sources):
         self.scanning = False
-        if self.destroyed:
+        if self.destroyed or self.state_key == 'stopping':
             return
         if sources != self.sources:
             self.refresh_audio(sources)
@@ -1105,16 +1106,30 @@ class Window(Gtk.Window):
     def stream_controls(self, enabled):
         resuming = any(resume for _, resume in self.pending)
         self.stamp.set_sensitive(enabled)
-        self.brb.set_sensitive(enabled or (resuming and not self.brb_active))
+        self.brb.set_sensitive(enabled or (resuming and not self.brb_active and self.state_key != 'stopping'))
         self.auto.set_sensitive(not resuming)
         self.sync_mute()
 
     def start_stop(self, *_):
-        if self.stream or self.retry_timer:
+        if self.state_key == 'stopping':
+            self.log('Force stopping stream…', 'WARN')
+            self.stream.close_async()
+            self.start.set_sensitive(False)
+        elif self.state_key == 'live' and self.stream.proc.poll() is None:
+            self.user_stopped = True
+            self.show_state('stopping', 'warn')
+            self.stream_controls(False)
+            self.video.set_sensitive(False)
+            self.audio.set_sensitive(False)
+            self.border.track(None)
+            self.sync_audio()
+            self.log('Stopping stream, draining queued data…')
+            self.stream.stop_async()
+        elif self.stream or self.retry_timer:
             self.stop()
             self.save_settings()
-            return
-        self.begin_stream()
+        else:
+            self.begin_stream()
 
     def begin_stream(self):
         cfg = self.config()
@@ -1157,7 +1172,6 @@ class Window(Gtk.Window):
         for setting in self.start_only:
             setting.set_sensitive(False)
         self.stream_controls(False)
-        self.start.set_label(t('stop'))
         self.start.get_style_context().remove_class('suggested-action')
         style(self.start, 'destructive-action')
         if not self.retries:
@@ -1169,8 +1183,12 @@ class Window(Gtk.Window):
         self.connecting = time.monotonic()
         self.initial_source = screen
 
+    def update_start_label(self):
+        self.start.set_label(t({'standby': 'start', 'stopping': 'force_stop'}.get(self.state_key, 'stop')))
+
     def show_state(self, key, color=''):
         self.state_key = key
+        self.update_start_label()
         pill(self.state, t(key), color)
 
     def schedule_reconnect(self, reason):
@@ -1199,7 +1217,7 @@ class Window(Gtk.Window):
         if self.poll:
             GLib.source_remove(self.poll)
             self.poll = None
-        if self.stream:
+        if self.stream and (self.state_key != 'stopping' or self.stream.stop_thread.is_alive()):
             self.stream.close_async()
         self.stream = self.started = None
         if any(resume for _, resume in self.pending):
@@ -1217,6 +1235,7 @@ class Window(Gtk.Window):
         elapsed = int(time.monotonic() - self.started) if self.started else 0
         stream = self.stream
         self.close_stream()
+        self.show_state('standby')
         self.sync_audio()
         self.show_health(Health.OFFLINE if error else Health.IDLE)
         if error:
@@ -1225,12 +1244,10 @@ class Window(Gtk.Window):
             total = stream.bridge.total
             self.log(f'Stream stopped · Duration {duration(elapsed)} · Sent {total/1e6:.1f} MB')
         self.stream_controls(True)
-        for setting in self.start_only:
+        for setting in (*self.start_only, self.start, self.video, self.audio):
             setting.set_sensitive(True)
-        self.start.set_label(t('start'))
         self.start.get_style_context().remove_class('destructive-action')
         style(self.start, 'suggested-action')
-        self.show_state('standby')
 
     def show_health(self, level, details=''):
         previous = self.signal.level
@@ -1249,6 +1266,16 @@ class Window(Gtk.Window):
     def tick(self):
         s = self.stream
         if not s:
+            return True
+        if self.state_key == 'stopping':
+            finished = not s.stop_thread.is_alive()
+            self.update_dashboard(s)
+            if finished:
+                if s.timed_out:
+                    self.log('Drain timed out, stopping stream', 'WARN')
+                self.stop()
+                self.save_settings()
+                return GLib.SOURCE_REMOVE
             return True
         self.check_audio(s.mixer)
         while not s.events.empty():
@@ -1281,6 +1308,11 @@ class Window(Gtk.Window):
             self.schedule_reconnect('Connection timed out')
         if not self.stream:
             return GLib.SOURCE_REMOVE
+        self.update_dashboard(s)
+        return True
+
+    def update_dashboard(self, s):
+        now = time.monotonic()
         flow = s.bridge.sample()
         stats = s.stats
         encoder = t('gpu' if s.encoder == 'vaapi' else 'cpu')
@@ -1298,7 +1330,7 @@ class Window(Gtk.Window):
             source = english(self.initial_source.label(s.config.screen))
             self.log(f'{message} · {english(encoder)} · {width}×{height}@{s.config.fps}fps · {s.config.bitrate}k · '
                      f'Source: {source} · Audio channels: {len(names)} {", ".join(names)} · Balance: {balance}', 'OK')
-        if self.started:
+        if self.started and self.state_key != 'stopping':
             self.stream_controls(not self.pending)
             elapsed = int(now - self.started)
             self.clock.set_text(duration(elapsed))
@@ -1313,7 +1345,6 @@ class Window(Gtk.Window):
                 f'{width}×{height}', f'{stats.fps:.1f} / {s.config.fps} fps', encoder)):
             if label.get_text() != text:
                 label.set_text(text)
-        return True
 
     def save_settings(self):
         try:

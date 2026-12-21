@@ -13,7 +13,8 @@ from unittest.mock import Mock, patch
 from x11_rtmp.audio_mixer import AudioMixer, Channel
 from x11_rtmp.config import Config, ROOT
 from x11_rtmp.proxy_bridge import Bridge
-from x11_rtmp.streamer import audio_input, command, select_encoder
+from x11_rtmp.devices import Screen
+from x11_rtmp.streamer import Stream, audio_input, command, select_encoder
 from x11_rtmp.telemetry import Telemetry
 from x11_rtmp.zmq_control import Control, request
 
@@ -29,6 +30,61 @@ class LiveTest(unittest.TestCase):
         with self.assertRaises(OSError):
             request('ipc://@x11-rtmp-missing', 'noop', 80)
         self.assertLess(time.monotonic() - start, 1)
+
+    def test_stalled_encoder_timeout_and_force(self):
+        cfg = Config(server='rtmp://localhost/live', key='test', encoder='x264')
+        sleeper = ['/usr/bin/python3', '-c', 'import time; time.sleep(30)']
+        for force in (False, True):
+            with self.subTest(force=force), tempfile.TemporaryDirectory() as directory, \
+                    patch('x11_rtmp.streamer.CONFIG', Path(directory) / 'config.json'), \
+                    patch('x11_rtmp.streamer.command', return_value=sleeper):
+                stream = Stream(cfg, Screen(320, 240), brb=True)
+                try:
+                    worker = stream.stop_async(timeout=15 if force else .1)
+                    self.assertTrue(stream.mixer.closed.wait(1))
+                    if force:
+                        self.assertIs(stream.close_async(), worker)
+                    worker.join(1)
+                    self.assertFalse(worker.is_alive())
+                    self.assertEqual(stream.timed_out, not force)
+                    self.assertFalse(any(thread.is_alive() for thread in stream.threads))
+                    self.assertFalse(Path(stream.work.name).exists())
+                    with self.assertRaises(ChildProcessError):
+                        os.waitpid(stream.proc.pid, os.WNOHANG)
+                finally:
+                    stream.close()
+
+    def test_static_brb_pipe_eof(self):
+        # Use the production pumps and graph, substituting plain TCP for RTMP.
+        def tcp_output(cfg, dimensions, inputs, output, **options):
+            url = output[-1].replace('rtmp:', 'tcp:').split('/live')[0]
+            return command(cfg, dimensions, inputs, [url], **options)
+
+        with socket.create_server(('127.0.0.1', 0)) as server, tempfile.TemporaryDirectory() as directory:
+            cfg = Config(server=f'rtmp://127.0.0.1:{server.getsockname()[1]}/live', key='test',
+                         encoder='x264', proxy='direct')
+            with patch('x11_rtmp.streamer.CONFIG', Path(directory) / 'config.json'), \
+                    patch('x11_rtmp.streamer.command', tcp_output):
+                stream = Stream(cfg, Screen(320, 240), brb=True)
+            try:
+                server.settimeout(4)
+                with server.accept()[0] as remote:
+                    remote.settimeout(4)
+                    data = bytearray(remote.recv(65536))
+                    time.sleep(.4)
+                    worker = stream.stop_async(timeout=3)
+                    while chunk := remote.recv(65536):
+                        data.extend(chunk)
+                    worker.join(4)
+                    self.assertFalse(worker.is_alive() or stream.timed_out)
+                    self.assertEqual(stream.proc.returncode, 0)
+                    self.assertFalse(stream.bridge.thread.is_alive() or stream.mixer.thread.is_alive())
+                    self.assertFalse(Path(stream.work.name).exists())
+                    self.assertEqual(stream.bridge.total, len(data))
+                    frames = decode(data, '-an -pix_fmt gray -f rawvideo')
+                    self.assertGreater(len(frames), 320 * 240 * 5)
+            finally:
+                stream.close()
 
     def test_live(self):
         self.run_stream(Config())
