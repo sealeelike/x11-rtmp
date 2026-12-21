@@ -3,7 +3,6 @@ import queue
 import subprocess
 import tempfile
 import threading
-import time
 from pathlib import Path
 
 from .audio_mixer import AudioMixer
@@ -105,7 +104,6 @@ class Stream:
         self.force = threading.Event()
         self.stop_lock = threading.Lock()
         self.stop_thread = None
-        self.timed_out = False
         CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         self.work = tempfile.TemporaryDirectory(dir=CONFIG.parent)
         self.control = Control(self.work.name)
@@ -193,15 +191,14 @@ class Stream:
             except OSError:
                 self.events.put(False)
 
-    def stop_async(self, timeout=15):
+    def stop_async(self):
         # A single owner reaps all children, including when close races a drain.
         with self.stop_lock:
             if self.stop_thread is None:
                 self.closed.set()
                 self.requests.put(None)
                 self.capture.cancel_resume()
-                deadline = time.monotonic() + timeout
-                self.stop_thread = threading.Thread(target=self._stop, args=(deadline,), daemon=False)
+                self.stop_thread = threading.Thread(target=self._stop, daemon=False)
                 self.stop_thread.start()
             return self.stop_thread
 
@@ -212,22 +209,21 @@ class Stream:
     def close(self):
         self.close_async().join()
 
-    def _stop(self, deadline):
+    def _stop(self):
         self.capture.close()
         self.mixer.stop()
-        # The pump threads own the pipe writers. Let EOF flush the encoder,
-        # then wait for the bridge under the same interruptible deadline.
+        # Let pipe EOF flush the encoder, then wait for the bridge to drain.
         while not self.force.is_set():
             if self.proc.poll() is not None and (self.proc.returncode or self.bridge.done.is_set()):
                 break
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                self.timed_out = True
-                break
-            self.force.wait(min(.05, remaining))
+            self.force.wait(.05)
         if self.proc and self.proc.poll() is None:
-            self.proc.kill()
-            self.proc.wait()
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=.4)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
         if self.bridge:
             self.bridge.close()
         for thread in self.threads:

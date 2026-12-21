@@ -1093,7 +1093,7 @@ class WindowTest(unittest.TestCase):
         self.assertEqual([v.get_text() for v in w.values[:3]], ['1.00 Mbps', '23.0 MB', '32 ms'])
         self.assertFalse(w.retry_timer or w.border.get_visible())
         s.bridge.sample.return_value = FlowSample(80000, 23010000, 0, 0, 1, 0)
-        s.stop_thread.is_alive.return_value = s.timed_out = False
+        s.stop_thread.is_alive.return_value = False
         self.assertFalse(w.tick())
         self.assertEqual((w.state.get_text(), w.start.get_label()), ('Standby', 'Start Stream'))
         self.assertEqual(w.values[2].get_text(), '0 ms')
@@ -1105,9 +1105,12 @@ class WindowTest(unittest.TestCase):
         w = self.window
         s = self.start_fake()
         w.start.clicked()
+        with patch.object(ui.time, 'monotonic', return_value=ui.time.monotonic() + 60):
+            self.assertTrue(w.tick())
+        s.close_async.assert_not_called()
         w.start.clicked()
         s.close_async.assert_called_once_with()
-        s.stop_thread.is_alive.return_value = s.timed_out = False
+        s.stop_thread.is_alive.return_value = False
         w.tick()
         self.assertTrue(w.start.is_sensitive())
         self.assertEqual(w.state_key, 'standby')

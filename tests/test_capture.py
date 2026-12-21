@@ -69,7 +69,7 @@ class BrbTest(unittest.TestCase):
             '/usr/bin/python3', '-c', 'import time; time.sleep(10)']))
         cfg = Config(server='rtmp://localhost/live', key='test', encoder='x264', capture_filter_threads=3)
         self.stream = Stream(cfg, devices.Screen(16, 16), brb=True, mute=True)
-        self.addCleanup(lambda: self.stream.close() if not self.stream.closed.is_set() else None)
+        self.addCleanup(self.stream.close)
         self.stream.control = Mock()
         self.cap = self.stream.capture
         self.started = queue.SimpleQueue()
@@ -90,7 +90,6 @@ class BrbTest(unittest.TestCase):
         stream.close_async()
         worker.join(1)
         self.assertFalse(worker.is_alive())
-        self.assertFalse(stream.timed_out)
         stream.bridge.close.assert_called_once_with()
 
     def test_switch_and_ack_order(self):

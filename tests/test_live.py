@@ -1,5 +1,6 @@
 import array
 import os
+import signal
 import socket
 import subprocess
 import tempfile
@@ -31,22 +32,28 @@ class LiveTest(unittest.TestCase):
             request('ipc://@x11-rtmp-missing', 'noop', 80)
         self.assertLess(time.monotonic() - start, 1)
 
-    def test_stalled_encoder_timeout_and_force(self):
+    def test_force_stop_stalled_encoder(self):
         cfg = Config(server='rtmp://localhost/live', key='test', encoder='x264')
         sleeper = ['/usr/bin/python3', '-c', 'import time; time.sleep(30)']
-        for force in (False, True):
-            with self.subTest(force=force), tempfile.TemporaryDirectory() as directory, \
+        for expected in (signal.SIGTERM, signal.SIGKILL):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as directory, \
                     patch('x11_rtmp.streamer.CONFIG', Path(directory) / 'config.json'), \
                     patch('x11_rtmp.streamer.command', return_value=sleeper):
                 stream = Stream(cfg, Screen(320, 240), brb=True)
                 try:
-                    worker = stream.stop_async(timeout=15 if force else .1)
+                    if expected == signal.SIGKILL:
+                        stream.proc.send_signal(signal.SIGSTOP)
+                    worker = stream.stop_async()
                     self.assertTrue(stream.mixer.closed.wait(1))
-                    if force:
-                        self.assertIs(stream.close_async(), worker)
-                    worker.join(1)
+                    with patch('time.monotonic', return_value=time.monotonic() + 60):
+                        worker.join(.2)
+                        self.assertTrue(worker.is_alive())
+                        self.assertIsNone(stream.proc.poll())
+                    self.assertIs(stream.close_async(), worker)
+                    worker.join(2)
                     self.assertFalse(worker.is_alive())
-                    self.assertEqual(stream.timed_out, not force)
+                    self.assertEqual(stream.proc.returncode, -expected)
+                    self.assertFalse(stream.bridge.thread.is_alive())
                     self.assertFalse(any(thread.is_alive() for thread in stream.threads))
                     self.assertFalse(Path(stream.work.name).exists())
                     with self.assertRaises(ChildProcessError):
@@ -72,11 +79,12 @@ class LiveTest(unittest.TestCase):
                     remote.settimeout(4)
                     data = bytearray(remote.recv(65536))
                     time.sleep(.4)
-                    worker = stream.stop_async(timeout=3)
+                    worker = stream.stop_async()
                     while chunk := remote.recv(65536):
                         data.extend(chunk)
                     worker.join(4)
-                    self.assertFalse(worker.is_alive() or stream.timed_out)
+                    self.assertFalse(worker.is_alive())
+                    self.assertTrue(stream.bridge.drained)
                     self.assertEqual(stream.proc.returncode, 0)
                     self.assertFalse(stream.bridge.thread.is_alive() or stream.mixer.thread.is_alive())
                     self.assertFalse(Path(stream.work.name).exists())

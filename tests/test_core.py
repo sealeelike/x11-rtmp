@@ -309,6 +309,7 @@ class BridgeTest(unittest.TestCase):
     def test_client_eof_drains_pending_and_tcp_queue(self):
         with socket.create_server(('127.0.0.1', 0)) as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            server.settimeout(3)
             bridge = Bridge(server.getsockname())
             self.addCleanup(bridge.close)
             with socket.create_connection(('127.0.0.1', bridge.port), 3) as src, server.accept()[0] as dest:
@@ -324,6 +325,7 @@ class BridgeTest(unittest.TestCase):
                 self.assertEqual(receive(dest, len(payload)), payload)
                 self.assertEqual(dest.recv(1), b'')
                 self.assertTrue(bridge.done.wait(1))
+                self.assertTrue(bridge.drained)
                 self.assertFalse(bridge.error)
                 flow = bridge.sample()
                 self.assertEqual(flow.total, 5 + len(payload))
@@ -332,12 +334,13 @@ class BridgeTest(unittest.TestCase):
     def test_backpressure(self):
         with socket.create_server(('127.0.0.1', 0)) as server:
             server.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            server.settimeout(2)
             bridge = Bridge(server.getsockname())
             try:
                 with socket.create_connection(('127.0.0.1', bridge.port), 2) as source, server.accept()[0]:
                     source.sendall(bytes(900000))
                     source.shutdown(socket.SHUT_WR)
-                    time.sleep(.25)
+                    self.assertFalse(bridge.done.wait(.25))
                     flow = bridge.sample()
                     self.assertGreater(flow.queued_bytes, 100000)
                     self.assertGreater(flow.send_queue_ms, 0)
@@ -346,6 +349,7 @@ class BridgeTest(unittest.TestCase):
                     bridge.close()
                     self.assertLess(time.monotonic() - start, .5)
                     self.assertFalse(bridge.thread.is_alive())
+                    self.assertFalse(bridge.drained)
                     self.assertGreater(bridge.total, flow.total)
                     closed = bridge.sample()
                     self.assertEqual(closed.total, flow.total)

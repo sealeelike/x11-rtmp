@@ -1271,8 +1271,6 @@ class Window(Gtk.Window):
             finished = not s.stop_thread.is_alive()
             self.update_dashboard(s)
             if finished:
-                if s.timed_out:
-                    self.log('Drain timed out, stopping stream', 'WARN')
                 self.stop()
                 self.save_settings()
                 return GLib.SOURCE_REMOVE
