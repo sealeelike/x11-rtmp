@@ -27,10 +27,10 @@ def volume_gain(percent: float) -> float:
     return 0.0 if percent <= 0 else (min(150.0, percent) / 100.0) ** 3
 
 
-def meter_level(rms, gain, previous):
+def meter_level(peak, gain, previous):
     if not gain:
         return 0.
-    db = 20 * math.log10(max(1, rms * gain) / 32768)
+    db = 20 * math.log10(max(1, peak * gain) / 32768)
     return min(1., max(0., 1 + db / METER_RANGE_DB, previous - .04))
 
 
@@ -147,7 +147,11 @@ class Channel:
                 self.dc_candidates.clear()
             else:
                 frame = self.remove_dc(frame)
-        return frame, audioop.rms(frame, 2)
+        if frame is SILENCE:
+            return SILENCE, 0, 0
+        rms = audioop.rms(frame, 2)
+        peak = audioop.max(frame, 2)
+        return frame, rms, peak
 
     def balance(self, rms, floor, target):
         self.energy.append(rms ** 2 if rms >= floor else 0)
@@ -199,7 +203,7 @@ class AudioMixer:
         speech = 0
         auto = self.auto_balance
         for channel in self.channels.values():
-            frame, rms = channel.measure()
+            frame, rms, peak = channel.measure()
             percent = self.volumes.get(channel.name, 100)
             multiplier = 1.
             if auto:
@@ -210,7 +214,7 @@ class AudioMixer:
             elif channel.energy:
                 channel.energy.clear()
                 channel.gain = 1.
-            tracks.append((channel, frame, rms, percent, multiplier))
+            tracks.append((channel, frame, peak, percent, multiplier))
         if not auto:
             self.duck = 1.
         elif speech > self.speech ** 2:
@@ -220,14 +224,14 @@ class AudioMixer:
         muted = self.muted
         render = not preview and not (muted and self.was_muted)
         audible = []
-        for channel, frame, rms, percent, multiplier in tracks:
+        for channel, frame, peak, percent, multiplier in tracks:
             if channel.system:
                 multiplier *= self.duck
             channel.effective_percent = round(percent * multiplier ** (1 / 3))
             user_gain = volume_gain(percent)
             gain = user_gain * multiplier
-            channel.raw_level = meter_level(rms, user_gain, channel.raw_level)
-            channel.level = meter_level(rms, gain, channel.level) if auto else channel.raw_level
+            channel.raw_level = meter_level(peak, user_gain, channel.raw_level)
+            channel.level = meter_level(peak, gain, channel.level) if auto else channel.raw_level
             if render and gain and frame is not SILENCE:
                 audible.append((frame, gain))
         output = mix_pcm(audible) if audible else SILENCE

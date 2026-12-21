@@ -59,9 +59,10 @@ class MixerTest(unittest.TestCase):
                 channel = Channel(name)
                 for _ in range(3):
                     channel.frames.append(pcm)
-                    output, rms = channel.measure()
+                    output, rms, peak = channel.measure()
                     self.assertIs(output, pcm)
                     self.assertEqual(rms, audioop.rms(pcm, 2))
+                    self.assertEqual(peak, audioop.max(pcm, 2))
 
     def test_dc_silence_and_speech(self):
         # Two biased mics together would exceed the ducking threshold.
@@ -79,12 +80,12 @@ class MixerTest(unittest.TestCase):
                     self.assertEqual(mic.energy[-1], 0)
                     self.assertEqual(mic.gain, 1.)
                     self.assertEqual(self.mixer.duck, 1.)
-                self.assertEqual(mic.measure(), (SILENCE, 0))  # queue underrun
+                self.assertEqual(mic.measure(), (SILENCE, 0, 0))  # queue underrun
                 for amplitude in (20, 4000):
                     clean = frame(amplitude)
                     pcm = audioop.add(clean, dc, 2)
                     mic.frames.append(pcm)
-                    self.assertEqual(mic.measure(), (clean, amplitude))
+                    self.assertEqual(mic.measure(), (clean, amplitude, amplitude))
                     mic.frames.append(pcm)
                     self.assertEqual(self.mixer.mix(), audioop.mul(clean, 2, mic.gain))
                 self.assertEqual(mic.energy[-1], 4000 ** 2)
@@ -104,7 +105,7 @@ class MixerTest(unittest.TestCase):
             mic.measure()
             self.assertEqual(mic.dc, offsets)
             mic.frames.append(audioop.add(frame(3000), bias(*offsets), 2))
-            self.assertEqual(mic.measure(), (frame(3000), 3000))
+            self.assertEqual(mic.measure(), (frame(3000), 3000, 3000))
 
     def test_dc_tracks_drift_not_transients(self):
         mic = Channel('mic')
@@ -112,7 +113,7 @@ class MixerTest(unittest.TestCase):
         mic.frames.append(transient)
         self.assertIs(mic.measure()[0], transient)
         mic.frames.append(bias(600, -600))
-        self.assertEqual(mic.measure(), (SILENCE, 0))
+        self.assertEqual(mic.measure(), (SILENCE, 0, 0))
         mic.frames.append(transient)
         mic.measure()
         mic.frames.append(bias(600, -600))
@@ -121,7 +122,7 @@ class MixerTest(unittest.TestCase):
         self.assertGreater(mic.measure()[1], 90)
         for _ in range(250):
             mic.frames.append(bias(700, -500))
-            _, rms = mic.measure()
+            _, rms, _ = mic.measure()
         self.assertEqual(rms, 0)
 
     def test_dc_subtraction_saturates(self):
@@ -130,7 +131,8 @@ class MixerTest(unittest.TestCase):
         mic.frames.append(dc)
         mic.measure()
         mic.frames.append(struct.pack('<hh', -32760, 32760) + dc[4:])
-        output, _ = mic.measure()
+        output, _, peak = mic.measure()
+        self.assertEqual(peak, 32768)
         self.assertEqual(output[:4], struct.pack('<hh', -32768, 32767))
 
     def test_cubic_volume_gain(self):
@@ -211,6 +213,19 @@ class MixerTest(unittest.TestCase):
         self.assertLess(channel.level, channel.raw_level)
         rms = 8000 * 3.375 * channel.gain * self.mixer.duck
         self.assertAlmostEqual(channel.level, 1 + 20 * math.log10(rms / 32768) / 54)
+
+    def test_transient_meter_uses_peak_but_balance_and_duck_use_rms(self):
+        mic = self.mixer.channels['mic'] = Channel('mic')
+        # A bipolar stereo impulse peaks above the speech threshold, but its RMS is below it.
+        peak = 16000
+        pulse = struct.pack('<hhhh', peak, peak, -peak, -peak) + SILENCE[8:]
+        mic.frames.append(audioop.add(pulse, bias(600, -600), 2))
+        self.mixer.mix()
+        self.assertEqual(mic.energy[-1], audioop.rms(pulse, 2) ** 2)
+        self.assertGreater(mic.gain, 1.)
+        self.assertEqual(self.mixer.duck, 1.)
+        self.assertAlmostEqual(mic.raw_level, 1 + 20 * math.log10(peak / 32768) / 54)
+        self.assertAlmostEqual(mic.level, 1 + 20 * math.log10(peak * mic.gain / 32768) / 54)
 
     def test_meter_boost_and_decay(self):
         self.mixer.volumes['mic'] = 80

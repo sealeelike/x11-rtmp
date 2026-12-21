@@ -135,7 +135,7 @@ class LiveTest(unittest.TestCase):
             mixer = AudioMixer()
             tone = array.array('h', [4000] * 48 + [-4000] * 48).tobytes() * 20
             channel = Channel('test')
-            channel.measure = Mock(return_value=(tone, 4000))
+            channel.measure = Mock(return_value=(tone, 4000, 4000))
             mixer.channels[channel.name] = channel
             read, write = os.pipe()
             args = command(config, (320, 240), f'-re -f lavfi -i {source}'.split() + audio_input(read),
