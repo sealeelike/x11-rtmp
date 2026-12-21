@@ -1,4 +1,5 @@
 import json
+import math
 import os
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -38,6 +39,10 @@ class Config:
     window_width: int = 530
     tab_heights: dict[str, int] = field(default_factory=DEFAULT_TAB_HEIGHTS.copy)
     audio_auto_balance: bool = True
+    audio_balance_floor_db: float = -45.0
+    audio_duck_threshold_db: float = -32.0
+    audio_target_system_db: float = -21.0
+    audio_target_mic_db: float = -16.0
     size: str = SIZES[0]
     fps: int = 30
     capture_filter_threads: int = 0
@@ -108,6 +113,12 @@ def load(path=None):
                         and type(v) is type(defaults[k])})
         cfg.audio_sources = list(dict.fromkeys(s for s in cfg.audio_sources if isinstance(s, str) and s and '\0' not in s))
         cfg.audio_volumes = {s: max(0, min(150, v)) for s, v in cfg.audio_volumes.items() if type(v) is int}
+        for key, low, high in (('audio_balance_floor_db', -80, -20), ('audio_duck_threshold_db', -60, -6),
+                               ('audio_target_system_db', -40, -6), ('audio_target_mic_db', -40, -6)):
+            value = raw.get(key)
+            if type(value) not in (int, float) or (type(value) is float and not math.isfinite(value)):
+                value = defaults[key]
+            setattr(cfg, key, float(max(low, min(high, value))))
         if cfg.language not in LANGUAGES:
             cfg.language = Config.language
         if cfg.active_tab not in DEFAULT_TAB_HEIGHTS:

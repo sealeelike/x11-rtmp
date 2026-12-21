@@ -3,6 +3,7 @@ import io
 import json
 import math
 import os
+import struct
 import subprocess
 import tempfile
 import time
@@ -18,7 +19,12 @@ from x11_rtmp.streamer import audio_input, command, select_encoder
 
 
 def frame(value):
-    return value.to_bytes(2, 'little', signed=True) * 1920
+    # 500 Hz zero-mean square wave with the requested RMS and starting polarity.
+    return (struct.pack('<h', value) * 96 + struct.pack('<h', -value) * 96) * 10
+
+
+def bias(left, right):
+    return struct.pack('<hh', left, right) * (len(SILENCE) // 4)
 
 
 class MixerTest(unittest.TestCase):
@@ -45,6 +51,87 @@ class MixerTest(unittest.TestCase):
         for _ in range(3):
             self.assertEqual(os.read(read, 3840), bytes(3840))
         spawn.assert_not_called()
+
+    def test_dc_passthrough(self):
+        for name, pcm in [('mic', frame(5000)), ('mic', audioop.add(frame(20), bias(-7, 7), 2)),
+                          ('pc.monitor', bias(611, 639))]:
+            with self.subTest(name=name):
+                channel = Channel(name)
+                for _ in range(3):
+                    channel.frames.append(pcm)
+                    output, rms = channel.measure()
+                    self.assertIs(output, pcm)
+                    self.assertEqual(rms, audioop.rms(pcm, 2))
+
+    def test_dc_silence_and_speech(self):
+        # Two biased mics together would exceed the ducking threshold.
+        for offsets in [(625, 625), (611, 639), (600, -600)]:
+            with self.subTest(offsets=offsets):
+                dc = bias(*offsets)
+                mic, other = Channel('mic'), Channel('other')
+                self.mixer.channels = {'mic': mic, 'other': other}
+                self.mixer.duck = 1.
+                for pcm in (SILENCE, dc, dc):
+                    mic.frames.append(pcm)
+                    other.frames.append(pcm)
+                    self.assertEqual(self.mixer.mix(), SILENCE)
+                    self.assertEqual(mic.level, 0.)
+                    self.assertEqual(mic.energy[-1], 0)
+                    self.assertEqual(mic.gain, 1.)
+                    self.assertEqual(self.mixer.duck, 1.)
+                self.assertEqual(mic.measure(), (SILENCE, 0))  # queue underrun
+                for amplitude in (20, 4000):
+                    clean = frame(amplitude)
+                    pcm = audioop.add(clean, dc, 2)
+                    mic.frames.append(pcm)
+                    self.assertEqual(mic.measure(), (clean, amplitude))
+                    mic.frames.append(pcm)
+                    self.assertEqual(self.mixer.mix(), audioop.mul(clean, 2, mic.gain))
+                self.assertEqual(mic.energy[-1], 4000 ** 2)
+                self.assertGreater(mic.level, 0.)
+                self.assertLess(self.mixer.duck, 1.)
+
+    def test_dc_locks_and_relocks_without_ducking(self):
+        mic = self.mixer.channels['mic'] = Channel('mic')
+        for offsets in ((626, 626), (8191, 8191), (-16384, 12500)):
+            previous = mic.dc
+            for i in range(4):
+                mic.frames.append(bias(*offsets))
+                self.assertEqual(self.mixer.mix(), SILENCE)
+                self.assertEqual(self.mixer.duck, 1.)
+                self.assertEqual(mic.dc, previous if i < 3 else offsets)
+            mic.frames.append(bias(-9000, 10000))
+            mic.measure()
+            self.assertEqual(mic.dc, offsets)
+            mic.frames.append(audioop.add(frame(3000), bias(*offsets), 2))
+            self.assertEqual(mic.measure(), (frame(3000), 3000))
+
+    def test_dc_tracks_drift_not_transients(self):
+        mic = Channel('mic')
+        transient = bias(20000, -10000)
+        mic.frames.append(transient)
+        self.assertIs(mic.measure()[0], transient)
+        mic.frames.append(bias(600, -600))
+        self.assertEqual(mic.measure(), (SILENCE, 0))
+        mic.frames.append(transient)
+        mic.measure()
+        mic.frames.append(bias(600, -600))
+        self.assertLess(mic.measure()[1], 8)
+        mic.frames.append(bias(700, -500))
+        self.assertGreater(mic.measure()[1], 90)
+        for _ in range(250):
+            mic.frames.append(bias(700, -500))
+            _, rms = mic.measure()
+        self.assertEqual(rms, 0)
+
+    def test_dc_subtraction_saturates(self):
+        mic = Channel('mic')
+        dc = bias(600, -600)
+        mic.frames.append(dc)
+        mic.measure()
+        mic.frames.append(struct.pack('<hh', -32760, 32760) + dc[4:])
+        output, _ = mic.measure()
+        self.assertEqual(output[:4], struct.pack('<hh', -32768, 32767))
 
     def test_cubic_volume_gain(self):
         self.assertEqual(volume_gain(-1), 0)
@@ -104,6 +191,7 @@ class MixerTest(unittest.TestCase):
                             self.mixer.pump(None)
                     else:
                         self.mixer.mix()
+                    self.assertEqual(channel.raw_level, channel.level)
                     levels.append(channel.level)
                 half, full, boosted, muted = levels
                 self.assertLess(half, full)
@@ -119,13 +207,68 @@ class MixerTest(unittest.TestCase):
         self.assertEqual(channel.energy[-1], 8000 ** 2)
         self.assertLess(channel.gain, 1.)
         self.assertLess(self.mixer.duck, 1.)
+        self.assertAlmostEqual(channel.raw_level, 1 + 20 * math.log10(8000 * 3.375 / 32768) / 54)
+        self.assertLess(channel.level, channel.raw_level)
         rms = 8000 * 3.375 * channel.gain * self.mixer.duck
         self.assertAlmostEqual(channel.level, 1 + 20 * math.log10(rms / 32768) / 54)
+
+    def test_meter_boost_and_decay(self):
+        self.mixer.volumes['mic'] = 80
+        self.feed(1000, count=100)
+        mic = self.mixer.channels['mic']
+        raw, final = mic.raw_level, mic.level
+        self.assertAlmostEqual(raw, 1 + 20 * math.log10(512 / 32768) / 54)
+        self.assertGreater(final, raw)
+        self.assertAlmostEqual(final - raw, 20 * math.log10(mic.gain) / 54)
+        self.feed(0)
+        self.assertAlmostEqual(mic.raw_level, raw - .04)
+        self.assertAlmostEqual(mic.level, final - .04)
+        self.mixer.auto_balance = False
+        self.feed(0)
+        self.assertEqual(mic.raw_level, mic.level)
+
+    def test_effective_percent(self):
+        self.feed(1000, 2920, 200)
+        mic, system = self.mixer.channels.values()
+        self.assertEqual((mic.effective_percent, system.effective_percent), (130, 70))
+        self.mixer.volumes['mic'] = 0
+        self.feed(1000, 2920)
+        self.assertEqual(mic.effective_percent, 0)
+        self.mixer.auto_balance = False
+        self.mixer.volumes['mic'] = 83
+        self.feed(1000, 2920)
+        self.assertEqual((mic.effective_percent, system.effective_percent), (83, 100))
+
+    def test_configured_balance_thresholds(self):
+        cfg = Config(audio_balance_floor_db=-30, audio_duck_threshold_db=-12,
+                     audio_target_system_db=-10, audio_target_mic_db=-30)
+        self.mixer = AudioMixer(config=cfg)
+        self.addCleanup(self.mixer.stop)
+        self.feed(1000, 1000)
+        mic, system = self.mixer.channels.values()
+        self.assertEqual((mic.energy[-1], system.energy[-1]), (0, 0))
+        self.feed(4000, 4000, 200)
+        self.assertEqual(self.mixer.duck, 1.)
+        self.assertAlmostEqual(mic.gain, .35, places=2)
+        self.assertAlmostEqual(system.gain, 2.2, places=2)
+        self.feed(9000, 4000)
+        self.assertLess(self.mixer.duck, 1.)
+
+    def test_balance_releases_smoothly_below_floor(self):
+        mic = Channel('mic')
+        for gain in (.4, 2.2):
+            mic.gain = gain
+            above = mic.balance(201, 200, 201 * gain)
+            below = mic.balance(199, 200, 201 * gain)
+            self.assertEqual(below, mic.gain)
+            self.assertLess(abs(below - 1), abs(above - 1))
+            self.assertAlmostEqual(below, above, delta=.02)
+            self.assertAlmostEqual(mic.balance(201, 200, 201 * gain), below, delta=.02)
 
     def test_windowed_balance_and_floor(self):
         self.assertEqual(self.feed(100, count=250), frame(100))
         self.assertGreater(audioop.rms(self.feed(900, count=220), 2), 1900)
-        self.assertEqual(self.feed(100), frame(100))
+        self.assertAlmostEqual(audioop.rms(self.feed(100), 2), 218, delta=2)
         self.mixer.volumes['mic'] = 50
         self.assertAlmostEqual(audioop.rms(self.feed(900), 2), 247, delta=3)
         self.mixer.volumes['mic'] = 100

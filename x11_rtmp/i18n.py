@@ -58,6 +58,7 @@ _MESSAGES = {
     'inputs': ('输入通道', 'Input Channels'), 'options': ('混音选项', 'Mixer Options'),
     'system': ('系统音', 'System Audio'), 'mic': ('麦克风', 'Microphone'),
     'balance': ('平衡音量', 'Balance Volume'), 'auto_mute': ('BRB 自动静音', 'Mute on BRB'),
+    'effective_volume': ('平衡后的实际音量', 'Effective volume after balancing'),
     'balance_tip': ('自动平衡各通道音量，说话时自动压低背景系统音',
                     'Balance channel volumes automatically and lower system audio while you speak'),
     'server': ('RTMP 服务器地址', 'RTMP Server URL'), 'key': ('推流密钥', 'Stream Key'),

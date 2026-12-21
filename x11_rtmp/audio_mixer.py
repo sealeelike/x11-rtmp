@@ -3,22 +3,35 @@ import audioop
 import math
 import os
 import select
+import struct
 import subprocess
 import threading
 import time
 from array import array
 from collections import deque
 
+from .config import Config
+
 TICK = .020
 SILENCE = bytes(3840)  # 960 stereo s16le samples at 48 kHz
-FLOOR = 32768 * 10 ** (-45 / 20)
-SPEECH = 32768 * 10 ** (-32 / 20)
+METER_RANGE_DB = 54
 KNEE = int(.85 * 32767)
 HEADROOM = 32767 - KNEE
 
 
+def amplitude(db):
+    return 32768 * 10 ** (db / 20)
+
+
 def volume_gain(percent: float) -> float:
     return 0.0 if percent <= 0 else (min(150.0, percent) / 100.0) ** 3
+
+
+def meter_level(rms, gain, previous):
+    if not gain:
+        return 0.
+    db = 20 * math.log10(max(1, rms * gain) / 32768)
+    return min(1., max(0., 1 + db / METER_RANGE_DB, previous - .04))
 
 
 def soft_clip(sample):
@@ -52,8 +65,13 @@ class Channel:
         self.system = name.endswith('.monitor')
         self.frames = deque(maxlen=4)
         self.energy = deque(maxlen=200)
+        self.dc = None
+        self.dc_candidates = deque(maxlen=4)
+        self.effective_percent = 100
+        self.offsets = (0, 0)
+        self.offset_frame = SILENCE
         self.gain = 1.
-        self.level = 0.
+        self.raw_level = self.level = 0.
         self.failed = False
         self.proc = None
 
@@ -85,31 +103,71 @@ class Channel:
                 self.proc.wait()
             self.reader.join()
 
+    def remove_dc(self, frame):
+        left = audioop.avg(audioop.tomono(frame, 2, 1, 0), 2)
+        right = audioop.avg(audioop.tomono(frame, 2, 0, 1), 2)
+        candidates = self.dc_candidates
+
+        def agrees(pair):
+            return pair is not None and max(abs(left - pair[0]), abs(right - pair[1])) <= 512
+
+        if agrees(self.dc):
+            candidates.clear()
+            prev_left, prev_right = self.dc
+            self.dc = (prev_left + (left - prev_left) * (TICK / .8),
+                       prev_right + (right - prev_right) * (TICK / .8))
+            estimate = self.dc
+        else:
+            if candidates and not agrees(candidates[0]):
+                candidates.clear()
+            candidates.append((left, right))
+            # Cancel provisional bias without committing a transient to the EMA.
+            # Above half scale require corroboration even for provisional correction.
+            if len(candidates) == 1 and max(abs(left), abs(right)) > 16384:
+                estimate = self.dc or (0, 0)
+            elif len(candidates) == candidates.maxlen:
+                estimate = self.dc = tuple(sum(side) / len(candidates) for side in zip(*candidates))
+                candidates.clear()
+            else:
+                estimate = candidates[0]
+        offsets = round(estimate[0]), round(estimate[1])
+        if max(map(abs, offsets)) < 8:
+            return frame
+        if offsets != self.offsets:
+            # Saturate the inverse of -32768 too, which doesn't fit in s16.
+            pair = struct.pack('<hh', min(32767, -offsets[0]), min(32767, -offsets[1]))
+            self.offset_frame = pair * (len(SILENCE) // 4)
+            self.offsets = offsets
+        return audioop.add(frame, self.offset_frame, 2)
+
     def measure(self):
         frame = self.frames.popleft() if self.frames else SILENCE
+        if not self.system:
+            if frame == SILENCE:
+                self.dc_candidates.clear()
+            else:
+                frame = self.remove_dc(frame)
         return frame, audioop.rms(frame, 2)
 
-    def update_level(self, rms, gain):
-        if not gain:
-            self.level = 0.
-            return
-        db = 20 * math.log10(max(1, rms * gain) / 32768)
-        self.level = min(1., max(0., 1 + db / 54, self.level - .04))
-
-    def balance(self, rms):
-        self.energy.append(rms ** 2 if rms >= FLOOR else 0)
-        if rms < FLOOR:
-            return min(1., self.gain)
+    def balance(self, rms, floor, target):
+        self.energy.append(rms ** 2 if rms >= floor else 0)
+        if rms < floor:
+            self.gain += (1. - self.gain) * .015
+            return self.gain
         active = len(self.energy) - self.energy.count(0)
         loudness = math.sqrt(sum(self.energy) / active)
-        target = 32768 * 10 ** ((-21 if self.system else -16) / 20)
         gain = max(.35, min(2.2, target / loudness))
         self.gain += (gain - self.gain) * (.15 if gain < self.gain else .035)
         return self.gain
 
 
 class AudioMixer:
-    def __init__(self, muted=False):
+    def __init__(self, muted=False, *, config: Config | None = None):
+        cfg = config or Config()
+        self.floor = amplitude(cfg.audio_balance_floor_db)
+        self.speech = amplitude(cfg.audio_duck_threshold_db)
+        self.system_target = amplitude(cfg.audio_target_system_db)
+        self.mic_target = amplitude(cfg.audio_target_mic_db)
         self.channels = {}
         self.volumes = {}
         self.auto_balance = True
@@ -142,27 +200,34 @@ class AudioMixer:
         auto = self.auto_balance
         for channel in self.channels.values():
             frame, rms = channel.measure()
-            ratio = volume_gain(self.volumes.get(channel.name, 100))
+            percent = self.volumes.get(channel.name, 100)
+            multiplier = 1.
             if auto:
-                ratio *= channel.balance(rms)
-                if not channel.system and ratio:
+                target = self.system_target if channel.system else self.mic_target
+                multiplier = channel.balance(rms, self.floor, target)
+                if not channel.system and percent:
                     speech += rms ** 2
             elif channel.energy:
                 channel.energy.clear()
                 channel.gain = 1.
-            tracks.append((channel, frame, rms, ratio))
+            tracks.append((channel, frame, rms, percent, multiplier))
         if not auto:
             self.duck = 1.
-        elif speech > SPEECH ** 2:
+        elif speech > self.speech ** 2:
             self.duck += (.35 - self.duck) * .55
         else:
             self.duck += (1 - self.duck) * .095
         muted = self.muted
         render = not preview and not (muted and self.was_muted)
         audible = []
-        for channel, frame, rms, ratio in tracks:
-            gain = ratio * self.duck if channel.system else ratio
-            channel.update_level(rms, gain)
+        for channel, frame, rms, percent, multiplier in tracks:
+            if channel.system:
+                multiplier *= self.duck
+            channel.effective_percent = round(percent * multiplier ** (1 / 3))
+            user_gain = volume_gain(percent)
+            gain = user_gain * multiplier
+            channel.raw_level = meter_level(rms, user_gain, channel.raw_level)
+            channel.level = meter_level(rms, gain, channel.level) if auto else channel.raw_level
             if render and gain and frame is not SILENCE:
                 audible.append((frame, gain))
         output = mix_pcm(audible) if audible else SILENCE

@@ -3,6 +3,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import replace
+from math import pi
 from pathlib import Path
 
 import cairo
@@ -38,7 +39,7 @@ CSS = b'''
 #live list.settings > row {padding-left: 0; padding-right: 0;}
 #live list.inputs > row {padding: 0;}
 #live .audio-scale {padding-left: 0; padding-right: 0;}
-#live .ratio {min-height: 0; min-width: 0; padding: 2px 6px; font-feature-settings: "tnum";}
+#live .ratio {min-height: 0; min-width: 0; padding: 2px 4px; font-feature-settings: "tnum";}
 #live .ratio:not(:focus) {background: transparent; border-color: transparent; box-shadow: none;}
 #live .ratio:hover:not(:focus) {border-color: @borders; background: alpha(@theme_fg_color, 0.06);}
 #live .section-title {font-size: 90%; font-weight: bold;}
@@ -194,11 +195,19 @@ def spin(value, low, high, step):
     return widget
 
 
-class MiniLevelBars(Gtk.DrawingArea):
-    def __init__(self):
-        super().__init__(width_request=22, height_request=14, hexpand=False, valign=Gtk.Align.CENTER)
-        self.level = 0.
-        self.heights = (2,) * 5
+class LevelMeter(Gtk.DrawingArea):
+    WIDTH = 88
+    HEIGHT = 6
+
+    def __init__(self, balance):
+        super().__init__(width_request=self.WIDTH, height_request=self.HEIGHT, valign=Gtk.Align.CENTER)
+        self.level = self.raw_level = 0.
+        self.balance = balance
+
+    def set_balance(self, enabled):
+        if self.balance != enabled:
+            self.balance = enabled
+            self.queue_draw()
 
     @staticmethod
     def tier(level):
@@ -208,29 +217,49 @@ class MiniLevelBars(Gtk.DrawingArea):
             return 'warning_color'
         return 'success_color' if level else None
 
-    def set_value(self, level):
-        level = max(0., min(1., level))
-        heights = tuple(2 + round(level * rise) for rise in (5, 9, 12, 8, 6))
-        changed = heights != self.heights or self.tier(level) != self.tier(self.level)
-        self.level = level
-        self.heights = heights
-        if changed:
+    def segments(self):
+        final = self.level * self.WIDTH
+        raw = self.raw_level * self.WIDTH
+        if not self.balance or abs(final - raw) < 1:
+            raw = final
+        return round(final), round(raw), self.tier(self.level)
+
+    def set_value(self, level, raw_level):
+        previous = self.segments()
+        self.level = max(0., min(1., level))
+        self.raw_level = max(0., min(1., raw_level))
+        if self.segments() != previous:
             self.queue_draw()
 
     def do_draw(self, cr):
-        tier = self.tier(self.level)
-        if tier and self.is_sensitive():
-            color = theme_color(self, tier)
-        else:
-            color = theme_color(self, 'theme_fg_color', .45)
-        Gdk.cairo_set_source_rgba(cr, color)
-        cr.set_line_width(2)
-        cr.set_line_cap(cairo.LINE_CAP_ROUND)
-        for i, height in enumerate(self.heights):
-            x = 3 + 4 * i
-            cr.move_to(x, 13)
-            cr.line_to(x, 15 - height)
-        cr.stroke()
+        width, height = self.WIDTH, self.HEIGHT
+        radius = height / 2
+        sensitive = self.is_sensitive()
+        cr.save()
+        cr.arc(radius, radius, radius, pi / 2, 3 * pi / 2)
+        cr.arc(width - radius, radius, radius, -pi / 2, pi / 2)
+        cr.close_path()
+        cr.clip()
+        Gdk.cairo_set_source_rgba(cr, theme_color(self, 'theme_fg_color', .12 if sensitive else .07))
+        cr.paint()
+        final, raw, tier = self.segments()
+        end = max(final, raw)
+        if sensitive and end:
+            cr.move_to(0, 0)
+            cr.arc(end - radius, radius, radius, -pi / 2, pi / 2)
+            cr.line_to(0, height)
+            cr.clip()
+            split = min(final, raw)
+            if split:
+                Gdk.cairo_set_source_rgba(cr, theme_color(self, tier))
+                cr.rectangle(0, 0, split, height)
+                cr.fill()
+            if split < end:
+                tint = theme_color(self, tier, .42) if final > raw else theme_color(self, 'warning_color', .35)
+                Gdk.cairo_set_source_rgba(cr, tint)
+                cr.rectangle(split, 0, end - split, height)
+                cr.fill()
+        cr.restore()
         return False
 
 
@@ -246,26 +275,34 @@ class AudioRow(SettingsRow):
                                tooltip_text=label)
         self.switch = Gtk.Switch(focus_on_click=False, valign=Gtk.Align.CENTER, active=name in cfg.audio_sources)
         self.title.set_mnemonic_widget(self.switch)
-        self.meter = MiniLevelBars()
+        self.meter = LevelMeter(cfg.audio_auto_balance)
         self.meter.set_margin_start(4)
         self.scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 150, 5)
         style(self.scale, 'audio-scale')
         self.scale.set_round_digits(0)
         self.scale.set_draw_value(False)
-        self.scale.set_size_request(88, -1)
+        self.scale.set_size_request(LevelMeter.WIDTH, -1)
         self.scale.set_value(cfg.audio_volumes.get(name, 100))
-        self.ratio = Gtk.Entry(width_chars=4, max_width_chars=4, xalign=.5, valign=Gtk.Align.CENTER)
+        self.ratio = Gtk.Entry(width_chars=4, max_width_chars=4, xalign=1, valign=Gtk.Align.CENTER)
         style(self.ratio, 'ratio')
         # GTK sizes width_chars using average glyphs, narrower than digits and '%'.
         text_width, _ = self.ratio.create_pango_layout('100%').get_pixel_size()
-        self.ratio.set_size_request(text_width + 14, -1)  # 6px padding + 1px border per side
+        self.ratio.set_size_request(text_width + 10, -1)  # 4px padding + 1px border per side
         self.format_ratio()
         self.scale.connect('value-changed', self.format_ratio)
         self.ratio.connect_after('focus-in-event', self.select_digits)
         self.ratio.connect('button-press-event', self.select_digits)
         self.ratio.connect('activate', self.commit_ratio)
         self.ratio.connect('focus-out-event', self.commit_ratio)
-        content = row(self.icon, self.title, self.meter, self.scale, self.ratio, self.switch)
+        self.effective = style(Gtk.Label(width_chars=4, max_width_chars=4, xalign=1, no_show_all=True,
+                                         tooltip_text=t('effective_volume')), 'metric')
+        self.next_effective = 0.
+        self.effective.set_size_request(text_width, -1)
+        self.effective.set_visible(cfg.audio_auto_balance)
+        self.effective.set_margin_end(5)
+        percentages = row(self.ratio, self.effective)
+        percentages.set_spacing(1)  # The entry already has a 5px inset on each side.
+        content = row(self.icon, self.title, self.meter, self.scale, percentages, self.switch)
         content.set_spacing(10)
         content.set_margin_top(6)
         content.set_margin_bottom(6)
@@ -278,7 +315,7 @@ class AudioRow(SettingsRow):
 
     def sync_controls(self, *_):
         active = self.switch.get_active()
-        for widget in (self.icon, self.title):
+        for widget in (self.icon, self.title, self.effective):
             context = widget.get_style_context()
             if active:
                 context.remove_class('dim-label')
@@ -532,6 +569,7 @@ class Window(Gtk.Window):
         self.update_source_summary()
         for channel in self.channels.values():
             channel.icon.set_tooltip_text(t(channel.kind))
+            channel.effective.set_tooltip_text(t('effective_volume'))
         self.update_audio_summary(self.selected_audio())
         if self.notice.get_visible():
             self.notice.set_text(self.redact(translated(self.notice_message)))
@@ -644,6 +682,8 @@ class Window(Gtk.Window):
         mixer = self.stream.mixer if self.stream else self.audio_preview
         if mixer:
             mixer.volumes[name] = value
+            # Read the new gain on the first meter poll after the mixer processes it.
+            self.channels[name].next_effective = 0.
         if name in self.volume_timers:
             GLib.source_remove(self.volume_timers[name])
         message = f'Volume changed → {self.redact(self.sources[name])}: {value}%'
@@ -681,7 +721,7 @@ class Window(Gtk.Window):
         visible = bool(names) and self.stack.get_visible_child() is self.audio and not (self.destroyed or stopping)
         if visible and not self.stream and not self.retries:
             if not self.audio_preview:
-                self.audio_preview = AudioMixer()
+                self.audio_preview = AudioMixer(config=self.cfg)
                 self.audio_preview.start()
         else:
             self.stop_preview()
@@ -694,8 +734,13 @@ class Window(Gtk.Window):
             GLib.source_remove(self.meter_timer)
             self.meter_timer = None
         for name, channel in self.channels.items():
+            channel.meter.set_balance(auto)
+            channel.effective.set_visible(auto)
+            channel.next_effective = 0.
             if name not in names:
-                channel.meter.set_value(0)
+                channel.meter.set_value(0, 0)
+            if not auto or name not in names:
+                channel.effective.set_text('—' if auto else '')
 
     def check_audio(self, mixer):
         failed = [name for name, channel in mixer.channels.items() if channel.failed]
@@ -709,8 +754,17 @@ class Window(Gtk.Window):
         if mixer:
             if self.audio_preview:
                 self.check_audio(mixer)
+            now = time.monotonic()
             for name, channel in mixer.channels.items():
-                self.channels[name].meter.set_value(channel.level)
+                row = self.channels[name]
+                if not row.switch.get_active():
+                    continue
+                row.meter.set_value(channel.level, channel.raw_level)
+                if row.meter.balance and now >= row.next_effective:
+                    row.next_effective = now + 1.
+                    text = f'{channel.effective_percent}%'
+                    if text != row.effective.get_text():
+                        row.effective.set_text(text)
         return True
 
     def build_logs(self):

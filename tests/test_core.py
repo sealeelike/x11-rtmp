@@ -380,6 +380,18 @@ class MixerConfigTest(unittest.TestCase):
                 path.write_text(json.dumps({'capture_filter_threads': value}))
                 self.assertEqual(load(path).capture_filter_threads, expected)
 
+    def test_audio_thresholds(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            for key, low, high in (('audio_balance_floor_db', -80, -20), ('audio_duck_threshold_db', -60, -6),
+                                   ('audio_target_system_db', -40, -6), ('audio_target_mic_db', -40, -6)):
+                for value, expected in [(-100, low), (0, high), (-30, -30), (-31.5, -31.5),
+                                        (True, getattr(Config, key)), (float('nan'), getattr(Config, key))]:
+                    path.write_text(json.dumps({key: value}))
+                    actual = getattr(load(path), key)
+                    self.assertIs(type(actual), float)
+                    self.assertEqual(actual, expected)
+
     def test_audio_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'

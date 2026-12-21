@@ -183,6 +183,9 @@ class WindowTest(unittest.TestCase):
                 with self.subTest(tab=w.current_tab, language=language):
                     w.language_buttons[language].set_active(True)
                     settle()
+                    if page is w.audio:
+                        w.auto_balance.set_active(language == 'zh')
+                        settle()
                     self.assertLessEqual(w.get_preferred_width().minimum_width, 530)
                     self.assertEqual(w.get_size().width, 530)
                     self.assertEqual(w.window_width, 530)
@@ -516,16 +519,19 @@ class WindowTest(unittest.TestCase):
                     self.assertEqual(line.get_orientation(), ui.Gtk.Orientation.HORIZONTAL)
                     self.assertEqual((line.get_spacing(), line.get_margin_top(), line.get_margin_bottom()), (10, 6, 6))
                     self.assertEqual(channel.meter.get_margin_start(), 4)
-                    self.assertEqual(channel.ratio.get_alignment(), .5)
+                    self.assertEqual(channel.ratio.get_alignment(), 1)
                     self.assertEqual(channel.ratio.get_valign(), ui.Gtk.Align.CENTER)
                     self.assertEqual(channel.ratio.get_width_chars(), 4)
                     self.assertEqual(channel.ratio.get_max_width_chars(), 4)
                     text_width, _ = channel.ratio.get_layout().get_pixel_size()
                     self.assertGreaterEqual(channel.ratio.get_text_area().width, text_width)
+                    percentages = channel.ratio.get_parent()
+                    self.assertEqual(percentages.get_children(), [channel.ratio, channel.effective])
                     self.assertEqual(line.get_children(), [channel.icon, channel.title, channel.meter,
-                                                            channel.scale, channel.ratio, channel.switch])
-                    self.assertEqual(channel.meter.get_allocated_width(), 22)
-                    self.assertEqual(channel.meter.get_allocated_height(), 14)
+                                                            channel.scale, percentages, channel.switch])
+                    self.assertEqual(ui.LevelMeter.WIDTH, 88)
+                    self.assertEqual(channel.meter.get_allocated_width(), channel.scale.get_allocated_width())
+                    self.assertEqual(channel.meter.get_allocated_height(), 6)
                     self.assertEqual(channel.scale.get_allocated_width(), 88)
                     self.assertEqual(left(channel.icon), left(w.switcher))
                     self.assertEqual(right(channel.switch), right(w.switcher))
@@ -535,7 +541,7 @@ class WindowTest(unittest.TestCase):
                     for control in (channel.meter, channel.scale, channel.ratio):
                         self.assertTrue(control.get_mapped())
                         self.assertFalse(control.is_sensitive())
-                    self.assertEqual(channel.meter.heights, (2,) * 5)
+                    self.assertEqual(channel.meter.level, 0)
             spawn.assert_not_called()
         self.assertIsNone(w.audio_preview)
         self.assertIsNone(w.meter_timer)
@@ -558,7 +564,7 @@ class WindowTest(unittest.TestCase):
         mixer.assert_not_called()
         channel = w.channels['mic']
         self.assertIsInstance(channel.switch, ui.Gtk.Switch)
-        self.assertIsInstance(channel.meter, ui.MiniLevelBars)
+        self.assertIsInstance(channel.meter, ui.LevelMeter)
         self.assertIsInstance(channel.scale, ui.Gtk.Scale)
         for name, icon, tip in (('mic', 'audio-input-microphone-symbolic', '麦克风'),
                                 ('pc.monitor', 'audio-speakers-symbolic', '系统音')):
@@ -613,42 +619,133 @@ class WindowTest(unittest.TestCase):
             'CTRL  Volume changed → USB: 83%', 'CTRL  Volume balancing disabled', 'CTRL  Volume balancing enabled',
             'CTRL  Audio channel disabled → USB'])
         self.assertFalse(channel.meter.is_sensitive())
-        self.assertEqual(channel.meter.heights, (2,) * 5)
+        self.assertEqual(channel.meter.level, 0)
         self.assertTrue(all(c.get_visible() for c in (channel.meter, channel.scale, channel.ratio)))
         w.stack.set_visible_child(w.logs)
         mixer.return_value.stop.assert_called_once()
         self.assertIsNone(w.meter_timer)
 
-    def test_mini_level_bars_colors(self):
-        meter = ui.MiniLevelBars()
-        cr = ui.cairo.Context(ui.cairo.ImageSurface(ui.cairo.FORMAT_ARGB32, 22, 14))
-        for level, expected in [(0, ('theme_fg_color', .45)), (.719, ('success_color',)),
-                                (.72, ('warning_color',)), (.899, ('warning_color',)),
-                                (.90, ('error_color',)), (0, ('theme_fg_color', .45))]:
-            with self.subTest(level=level), patch.object(ui, 'theme_color', wraps=ui.theme_color) as color:
-                with patch.object(meter, 'queue_draw') as redraw:
-                    meter.set_value(level)
-                    if level == .72:  # Same rounded heights as .719.
-                        redraw.assert_called_once()
-                self.assertEqual(meter.level, level)
-                meter.do_draw(cr)
-                color.assert_called_once_with(meter, *expected)
-        meter.set_value(1)
-        meter.set_sensitive(False)
-        with patch.object(ui, 'theme_color', wraps=ui.theme_color) as color:
-            meter.do_draw(cr)
-            color.assert_called_once_with(meter, 'theme_fg_color', .45)
+    @patch('x11_rtmp.ui.AudioMixer')
+    def test_balance_indicators(self, mixer):
+        w = self.window
+        mic = SimpleNamespace(level=.6, raw_level=.8, failed=False, effective_percent=70)
+        mixer.return_value.channels = {'mic': mic}
+        w.refresh_audio({'mic': 'USB', 'pc.monitor': 'Stereo' * 80})
+        w.stack.set_visible_child(w.audio)
+        w.channels['mic'].switch.set_active(True)
+        mixer.assert_called_once_with(config=w.cfg)
+        positions = set()
+        for enabled, percent in ((True, 70), (False, 100), (True, 130)):
+            w.auto_balance.set_active(enabled)
+            mic.effective_percent = percent
+            settle()
+            self.assertEqual(w.get_size().width, 530)
+            for name, channel in w.channels.items():
+                label = channel.effective
+                self.assertEqual(label.get_mapped(), enabled)
+                self.assertEqual(channel.meter.balance, enabled)
+                self.assertFalse(label.get_can_focus())
+                expected = f'{percent}%' if name == 'mic' else '—'
+                self.assertEqual(label.get_text(), expected if enabled else '')
+                self.assertEqual(label.get_style_context().has_class('dim-label'), name != 'mic')
+                last = label if enabled else channel.ratio
+                gap = last.translate_coordinates(channel.switch, last.get_allocated_width(), 0)[0]
+                self.assertEqual(-gap, 15 if enabled else 10)
+                if enabled:
+                    self.assertEqual(label.translate_coordinates(channel.ratio, 0, 0)[0],
+                                     channel.ratio.get_allocated_width() + 1)
+                    positions.add((channel.scale.translate_coordinates(w, 0, 0)[0], label.get_allocated_width()))
+                    self.assertLessEqual(label.get_layout().get_pixel_size()[0], label.get_allocated_width())
+        self.assertEqual(len(positions), 1)
+        w.channels['pc.monitor'].switch.set_active(True)
+        w.channels['mic'].switch.set_active(False)
+        w.update_meters()
+        self.assertEqual(w.channels['mic'].effective.get_text(), '—')
 
-    def test_mini_level_bars_redraw(self):
-        meter = ui.MiniLevelBars()
+    @patch('x11_rtmp.ui.AudioMixer')
+    def test_effective_refresh(self, mixer):
+        w = self.window
+        mic = SimpleNamespace(level=.6, raw_level=.8, failed=False, effective_percent=70)
+        mixer.return_value.channels = {'mic': mic}
+        w.refresh_audio({'mic': 'USB'})
+        w.stack.set_visible_child(w.audio)
+        row = w.channels['mic']
+
+        def poll(now, percent, expected):
+            mic.effective_percent = percent
+            with patch.object(ui.time, 'monotonic', return_value=now):
+                w.update_meters()
+            self.assertEqual(row.effective.get_text(), expected)
+            self.assertEqual((row.meter.level, row.meter.raw_level), (mic.level, mic.raw_level))
+
+        row.switch.set_active(True)
+        poll(10, 70, '70%')
+        mic.level, mic.raw_level = .9, .7
+        poll(10.06, 120, '70%')
+        poll(10.96, 125, '70%')
+        poll(11.02, 130, '130%')
+        row.scale.set_value(50)
+        poll(11.08, 65, '65%')
+        w.auto_balance.set_active(False)
+        self.assertEqual(row.effective.get_text(), '')
+        w.auto_balance.set_active(True)
+        poll(11.14, 51, '51%')
+        row.switch.set_active(False)
+        self.assertEqual(row.effective.get_text(), '—')
+        self.assertEqual((row.meter.level, row.meter.raw_level), (0, 0))
+        row.switch.set_active(True)
+        poll(11.2, 50, '50%')
+
+    def test_level_meter_colors(self):
+        meter = ui.LevelMeter(False)
+        cr = cairo.Context(cairo.ImageSurface(cairo.FORMAT_ARGB32, 88, 6))
+        for level, expected in [(0, None), (.719, 'success_color'), (.72, 'warning_color'),
+                                (.899, 'warning_color'), (.90, 'error_color')]:
+            with self.subTest(level=level), patch.object(ui, 'theme_color', wraps=ui.theme_color) as color:
+                meter.set_value(level, .5)
+                meter.do_draw(cr)
+                colors = [call.args[1] for call in color.call_args_list]
+                self.assertEqual(colors, ['theme_fg_color', expected] if expected else ['theme_fg_color'])
+
+    def test_level_meter_trough_and_segments(self):
+        meter = ui.LevelMeter(True)
+        for attr in ('trigger', 'floor', 'target'):
+            self.assertFalse(hasattr(meter, attr))
+
+        def draw(final, raw):
+            meter.set_value(final, raw)
+            surface = cairo.ImageSurface(cairo.FORMAT_ARGB32, 88, 6)
+            meter.do_draw(cairo.Context(surface))
+            return list(surface.get_data().cast('I'))
+
+        silent = draw(0, 0)
+        self.assertLess(silent[0] >> 24, silent[3] >> 24)
+        for y in range(6):
+            self.assertEqual(set(silent[y * 88 + 3:y * 88 + 85]), {silent[3]})
+        boost, duck = draw(.7, .4), draw(.4, .7)
+        for pixels in (boost, duck):
+            self.assertGreater(pixels[20] >> 24, pixels[48] >> 24)
+            self.assertGreater(pixels[48] >> 24, pixels[70] >> 24)
+            self.assertEqual(pixels[70], silent[70])
+        self.assertNotEqual(boost[48], duck[48])
+        self.assertEqual(draw(.4, .41), draw(.4, .4))
+        meter.set_balance(False)
+        self.assertEqual(draw(.4, .7), draw(.4, .4))
+        self.assertEqual(draw(0, .7), silent)
+        meter.set_sensitive(False)
+        self.assertEqual(draw(.7, .4), draw(0, 0))
+        self.assertLess(draw(0, 0)[3] >> 24, silent[3] >> 24)
+
+    def test_level_meter_redraw(self):
+        meter = ui.LevelMeter(True)
         with patch.object(meter, 'queue_draw') as redraw:
-            meter.set_value(0)
+            meter.set_value(0, 0)
             redraw.assert_not_called()
-            meter.set_value(1)
-            meter.set_value(.999)
+            meter.set_value(1, 1)
+            meter.set_value(.999, 1)
             redraw.assert_called_once()
-            self.assertEqual(max(meter.heights), 14)
-            meter.set_value(0)
+            self.assertEqual(meter.level, .999)
+            meter.set_value(.999, .6)
             self.assertEqual(redraw.call_count, 2)
 
     @patch('x11_rtmp.ui.AudioMixer')

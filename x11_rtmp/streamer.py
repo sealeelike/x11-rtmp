@@ -108,7 +108,7 @@ class Stream:
         self.work = tempfile.TemporaryDirectory(dir=CONFIG.parent)
         self.control = Control(self.work.name)
         self.bridge = self.proc = None
-        self.mixer = AudioMixer(initial.pop('mute', config.mute))
+        self.mixer = AudioMixer(initial.pop('mute', config.mute), config=config)
         self.threads = []
         try:
             self.bridge = Bridge((host, port), config.proxy, config.proxy_endpoint(),
