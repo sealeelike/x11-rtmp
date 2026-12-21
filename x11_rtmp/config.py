@@ -40,6 +40,7 @@ class Config:
     audio_auto_balance: bool = True
     size: str = SIZES[0]
     fps: int = 30
+    capture_filter_threads: int = 0
     bitrate: int = 2500
     encoder: str = 'auto'
     brb_image: str = 'assets/brb-default.png'
@@ -125,6 +126,7 @@ def load(path=None):
         if isinstance(raw.get('tab_heights'), dict):
             heights.update({tab: h for tab, h in cfg.tab_heights.items() if tab in heights and valid_dimension(h)})
         cfg.tab_heights = heights
+        cfg.capture_filter_threads = max(0, min(16, cfg.capture_filter_threads))
         cfg.camera_size = max(120, min(900, cfg.camera_size))
         cfg.camera_x = max(-1, min(65535, cfg.camera_x))
         cfg.camera_y = max(-1, min(65535, cfg.camera_y))

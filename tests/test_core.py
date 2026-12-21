@@ -323,6 +323,14 @@ class MixerConfigTest(unittest.TestCase):
                 path.write_text(json.dumps(legacy | extra))
                 self.assertEqual(load(path), Config(stamp=True))
 
+    def test_capture_filter_threads_config(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'config.json'
+            self.assertEqual(Config().capture_filter_threads, 0)
+            for value, expected in [(5, 5), (0, 0), (-1, 0), (99, 16), (True, 0), ('2', 0)]:
+                path.write_text(json.dumps({'capture_filter_threads': value}))
+                self.assertEqual(load(path).capture_filter_threads, expected)
+
     def test_audio_config(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / 'config.json'

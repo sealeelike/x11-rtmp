@@ -20,7 +20,7 @@ from .camera_bubble import CamBubble
 from .capture_border import CaptureBorder, window_geometry
 from .config import (Config, DEFAULT_TAB_HEIGHTS, ENCODERS, FPS, PROXIES, ROOT, SIZES,
                      load, save, valid_dimension)
-from .streamer import Stream
+from .streamer import RESUME_FAILED, SWITCH_FAILED, Stream
 from .telemetry import Health
 
 RECONNECT_DELAYS = (3, 5, 10, 10, 10)
@@ -986,20 +986,17 @@ class Window(Gtk.Window):
             self.switch_video(new)
             if not new:
                 reason = 'Captured window closed or hidden' if old.xid else 'Captured display disconnected'
-                self.log(f'{reason}. Holding the last frame. Choose another source.', 'WARN')
-            elif old.xid:
+                action = 'BRB remains active' if self.brb_active else 'Holding the last frame'
+                self.log(f'{reason}. {action}. Choose another source.', 'WARN')
+            elif old.xid and not self.brb_active:
                 self.log(f'Window resized. Restarting capture → {english(new.label(selected))}', 'WARN')
 
     def switch_video(self, screen):
         self.notice.hide()
-        try:
-            label = screen.label(self.screen.get_active_id()) if screen else None
-            self.stream.capture.switch(screen, label)
-            if self.cfg.capture_border:
-                self.border.track(screen)
-        except OSError:
-            self.border.track(None)
-            self.log(t('switch_error'), 'ERR')
+        label = screen.label(self.screen.get_active_id()) if screen else None
+        self.stream.switch_source(screen, label)
+        if self.cfg.capture_border:
+            self.border.track(screen)
 
     def update_source_summary(self):
         text = self.screen.get_active_text() or ''
@@ -1059,7 +1056,7 @@ class Window(Gtk.Window):
     def sync_mute(self):
         silent = not self.selected_audio()
         forced = self.brb_active and self.auto.get_active()
-        self.mute.set_sensitive(not silent and not forced and self.brb.get_sensitive())
+        self.mute.set_sensitive(not silent and not forced and self.stamp.get_sensitive())
         # Keep the manual switch state intact during forced mute; never emit notify::active.
         return forced or self.mute.get_active()
 
@@ -1067,13 +1064,16 @@ class Window(Gtk.Window):
         self.brb.set_label(t('resume' if self.brb_active else 'brb'))
         self.brb.set_tooltip_text(t('resume_tip' if self.brb_active else 'brb_tip'))
 
-    def toggle_brb(self, button):
-        self.brb_active = not self.brb_active
+    def set_brb(self, active):
+        self.brb_active = active
         self.update_brb_button()
-        if self.brb_active:
-            style(button, 'warn')
+        if active:
+            style(self.brb, 'warn')
         else:
-            button.get_style_context().remove_class('warn')
+            self.brb.get_style_context().remove_class('warn')
+
+    def toggle_brb(self, button):
+        self.set_brb(not self.brb_active)
         muted = self.sync_mute()
         batch = [('brb', self.brb_active)]
         message = 'BRB enabled' if self.brb_active else 'BRB disabled'
@@ -1098,13 +1098,15 @@ class Window(Gtk.Window):
         if not self.stream:
             self.log(message, 'CTRL')
             return
-        self.pending.append(message)
+        self.pending.append((message, ('brb', False) in batch))
         self.stream_controls(False)
-        self.stream.requests.put(batch)
+        self.stream.submit(batch)
 
     def stream_controls(self, enabled):
-        for button in (self.brb, self.stamp):
-            button.set_sensitive(enabled)
+        resuming = any(resume for _, resume in self.pending)
+        self.stamp.set_sensitive(enabled)
+        self.brb.set_sensitive(enabled or (resuming and not self.brb_active))
+        self.auto.set_sensitive(not resuming)
         self.sync_mute()
 
     def start_stop(self, *_):
@@ -1198,8 +1200,10 @@ class Window(Gtk.Window):
             GLib.source_remove(self.poll)
             self.poll = None
         if self.stream:
-            self.stream.close()
+            self.stream.close_async()
         self.stream = self.started = None
+        if any(resume for _, resume in self.pending):
+            self.set_brb(True)  # Never reconnect uncovered after an unconfirmed resume.
         self.pending.clear()
 
     def stop(self, error=''):
@@ -1252,8 +1256,17 @@ class Window(Gtk.Window):
             if event is False:
                 self.stop(t('unconfirmed'))
                 return True
-            if event is True:
-                self.log(self.pending.popleft(), 'CTRL')
+            if event is SWITCH_FAILED:
+                self.border.track(None)
+                self.log(t('switch_error'), 'ERR')
+            elif event is RESUME_FAILED:
+                self.pending.popleft()
+                if not self.brb_active:
+                    self.set_brb(True)
+                    self.log('Could not resume capture. BRB remains active. Check the source and retry.', 'ERR')
+            elif event is True:
+                message, _ = self.pending.popleft()
+                self.log(message, 'CTRL')
             elif isinstance(event, tuple):
                 level, message = event
                 self.log(message, level)

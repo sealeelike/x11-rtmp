@@ -93,6 +93,10 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 - 方向键 / `Space` / `Enter`：在标签栏内切页、调节滑块、切换开关或打开下拉菜单
 - 音量百分比框：点击直接输入数值（`0–150`），或鼠标悬停滚轮微调（`±5%`）
 
+## 进阶配置
+
+配置保存在 `~/.config/x11-rtmp/config.json`，未放入界面的选项见 [docs/configuration.md](docs/configuration.md)。
+
 ## 已知限制
 
 - 仅支持 X11 会话，暂不支持 Wayland

@@ -16,6 +16,8 @@ from .zmq_control import Control
 
 
 VAAPI = Path('/dev/dri/renderD128')
+RESUME_FAILED = object()
+SWITCH_FAILED = object()
 
 
 def video_flags(config, encoder):
@@ -95,7 +97,8 @@ class Stream:
         self.stats = Telemetry()
         self.events = queue.SimpleQueue()
         self.encoder = select_encoder(config, self.dimensions, self.events)
-        self.capture = Capture(self.dimensions, config.fps, self.events, pixel_format(self.encoder))
+        self.capture = Capture(self.dimensions, config.fps, self.events, pixel_format(self.encoder),
+                               filter_threads=config.capture_filter_threads)
         self.requests = queue.SimpleQueue()
         self.closed = threading.Event()
         CONFIG.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -109,6 +112,8 @@ class Stream:
                                  target_bps=config.bitrate * 1000)
             output = ['-rtmp_tcurl', config.server.rstrip('/'), '-rtmp_app', path[1:],
                       f'rtmp://127.0.0.1:{self.bridge.port}{path}/{config.key}']
+            if initial.get('brb'):
+                self.capture.suspend()
             self.capture.switch(screen)
             audio_r, audio_w = os.pipe()
             try:
@@ -145,26 +150,54 @@ class Stream:
                 elif 'Cannot open display' in line:
                     self.events.put(t('x11_error'))
 
+    def switch_source(self, screen, label=None):
+        self.capture.cancel_resume()
+        self.requests.put(([('source', (screen, label))], None))
+
+    def submit(self, batch):
+        # Invalidate even a queued resume, not just one already waiting for pixels.
+        if ('brb', True) in batch:
+            self.capture.cancel_resume()
+        self.requests.put((batch, self.capture.resume_token))
+
     def controls(self):
         while not self.closed.is_set():
-            batch = self.requests.get()
-            if batch is None:
+            request = self.requests.get()
+            if request is None:
                 return
+            batch, token = request
             try:
                 for name, value in batch:
+                    if name == 'source':
+                        try:
+                            self.capture.switch(*value)
+                        except OSError:
+                            self.events.put(SWITCH_FAILED)
+                        break  # Source changes have their own reader events, not control ACKs.
                     if name == 'mute':
                         self.mixer.muted = value
-                    else:
-                        self.control.change(name, value)
-                self.events.put(True)
+                        continue
+                    if name == 'brb' and not value and not self.capture.resume(token):
+                        self.events.put(RESUME_FAILED)
+                        break  # Keep the overlay and any forced mute in place.
+                    self.control.change(name, value)
+                    if name == 'brb' and value:
+                        self.capture.suspend()
+                else:
+                    self.events.put(True)
             except OSError:
                 self.events.put(False)
+
+    def close_async(self):
+        self.closed.set()
+        self.capture.cancel_resume()
+        threading.Thread(target=self.close, daemon=False).start()
 
     def close(self):
         self.closed.set()
         self.requests.put(None)
-        self.mixer.stop()
         self.capture.close()
+        self.mixer.stop()
         if self.proc and self.proc.poll() is None:
             self.proc.terminate()
             try:

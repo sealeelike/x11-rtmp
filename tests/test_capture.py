@@ -1,16 +1,18 @@
+import io
 import os
 import queue
 import subprocess
+import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from x11_rtmp import devices, i18n
 from x11_rtmp.capture import Capture, feeder_command
 from x11_rtmp.config import Config
-from x11_rtmp.streamer import command, inputs, select_encoder
+from x11_rtmp.streamer import RESUME_FAILED, Stream, command, inputs, select_encoder
 
 
 def setUpModule():
@@ -53,6 +55,95 @@ class DevicesTest(unittest.TestCase):
             self.assertEqual(devices.sources(), {'mic1': 'USB (mic1)', 'mic2': 'USB (mic2)'})
 
 
+class BrbTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch('x11_rtmp.streamer.CONFIG', Path(directory) / 'config.json'))
+        self.enterContext(patch('x11_rtmp.streamer.Bridge'))
+        mixer = self.enterContext(patch('x11_rtmp.streamer.AudioMixer')).return_value
+        mixer.start.side_effect = os.close
+        mixer.muted = True
+        self.enterContext(patch('x11_rtmp.streamer.command', return_value=[
+            '/usr/bin/python3', '-c', 'import sys; sys.stdin.buffer.read()']))
+        self.feeder = self.enterContext(patch('x11_rtmp.capture.feeder_command', return_value=[
+            '/usr/bin/python3', '-c', 'import time; time.sleep(10)']))
+        cfg = Config(server='rtmp://localhost/live', key='test', encoder='x264', capture_filter_threads=3)
+        self.stream = Stream(cfg, devices.Screen(16, 16), brb=True, mute=True)
+        self.addCleanup(lambda: self.stream.close() if not self.stream.closed.is_set() else None)
+        self.stream.control = Mock()
+        self.cap = self.stream.capture
+        self.started = queue.SimpleQueue()
+        read = self.cap.read
+
+        def record(proc, *args):
+            self.started.put(proc)
+            read(proc, *args)
+        self.cap.read = record
+
+    def test_switch_and_ack_order(self):
+        s, cap = self.stream, self.cap
+        self.feeder.assert_not_called()
+        s.switch_source(None)
+        s.submit([('brb', False), ('mute', False)])
+        self.assertIs(s.events.get(timeout=1), RESUME_FAILED)
+        self.assertTrue(s.mixer.muted)
+        s.control.change.assert_not_called()
+        self.feeder.assert_not_called()
+        new = devices.Screen(32, 32)
+        s.switch_source(new, 'new')
+        s.submit([('stamp', True)])
+        self.assertIs(s.events.get(timeout=1), True)
+        self.feeder.assert_not_called()
+        observed = []
+        s.control.change.side_effect = lambda name, value: observed.append(
+            (value, s.mixer.muted, cap.frame[0], cap.feeder.poll()))
+        self.feeder.return_value = ['/usr/bin/python3', '-c',
+            'import os,time; os.write(1,b"a"*383); time.sleep(.15); os.write(1,b"b"); time.sleep(10)']
+        s.submit([('brb', False), ('mute', False)])
+        proc = self.started.get(timeout=1)
+        self.feeder.assert_called_once_with(new, (16, 16), 30, 'yuv420p', 3)
+        self.assertEqual(s.events.get(timeout=2), ('CTRL', 'Source switched → new'))
+        self.assertIs(s.events.get(timeout=1), True)
+        self.assertEqual(cap.frame, b'a'*383 + b'b')
+        self.assertFalse(s.mixer.muted)
+        s.submit([('mute', True), ('brb', True)])
+        self.assertIs(s.events.get(timeout=1), True)
+        self.assertEqual(observed, [(False, True, 97, None), (True, True, 97, None)])
+        self.assertIsNotNone(proc.returncode)
+        self.assertIsNone(cap.feeder)
+        self.assertEqual(cap.frame, b'\x10'*256 + b'\x80'*128)
+
+    def test_cancel_resume_on_brb_and_close(self):
+        s = self.stream
+        s.submit([('brb', False), ('mute', False)])
+        first = self.started.get(timeout=1)
+        s.submit([('brb', True)])
+        self.assertIs(s.events.get(timeout=1), RESUME_FAILED)
+        self.assertIs(s.events.get(timeout=1), True)
+        self.assertIsNotNone(first.returncode)
+        self.assertTrue(s.mixer.muted)
+        s.submit([('brb', False)])
+        second = self.started.get(timeout=1)
+        closer = threading.Thread(target=s.close)
+        closer.start()
+        closer.join(1)
+        self.assertFalse(closer.is_alive())
+        self.assertIsNotNone(second.returncode)
+        s.control.change.assert_called_once_with('brb', True)
+
+    def test_timeout_and_early_exit(self):
+        cap = self.cap
+        self.assertFalse(cap.resume(cap.resume_token, timeout=.1))
+        self.assertIsNotNone(self.started.get(timeout=1).returncode)
+        self.feeder.return_value = ['/usr/bin/printf', 'partial']
+        self.stream.submit([('brb', False)])
+        self.assertIs(self.stream.events.get(timeout=1), RESUME_FAILED)
+        self.assertTrue(cap.suspended)
+        self.assertIs(cap.frame, cap.dark)
+        self.assertIsNone(cap.feeder)
+        self.stream.control.change.assert_not_called()
+
+
 class EncoderTest(unittest.TestCase):
     def test_probe(self):
         cfg, dims = Config(), (1280, 720)
@@ -81,6 +172,27 @@ class EncoderTest(unittest.TestCase):
         self.assertRegex(graph, 'zmq.*overlay@brb.*drawtext@stamp.*format=nv12,hwupload')
         self.assertIn('1:a', args)
 
+    def test_late_publication_after_suspend(self):
+        cap = Capture((16, 16), 30, queue.SimpleQueue())
+        self.addCleanup(cap.close)
+        entered, killed = threading.Event(), threading.Event()
+
+        class LateFrame(io.BytesIO):
+            def readinto(self, frame):
+                entered.set()
+                killed.wait(1)
+                return super().readinto(frame)
+
+        proc = Mock(stdout=LateFrame(b'x'*384))
+        proc.kill.side_effect = killed.set
+        with patch('x11_rtmp.capture.subprocess.Popen', return_value=proc):
+            cap.switch(devices.Screen(16, 16), 'old')
+            self.assertTrue(entered.wait(1))
+            cap.suspend()
+        self.assertIs(cap.frame, cap.dark)
+        self.assertFalse(cap.reader.is_alive())
+        self.assertTrue(cap.events.empty())
+
     def test_pump_during_swap(self):
         capture = Capture((16, 16), 30, queue.SimpleQueue())
         frames = []
@@ -95,7 +207,7 @@ class EncoderTest(unittest.TestCase):
             def write(self, frame):
                 frames.append((time.monotonic(), frame[0]))
 
-        def feeder(screen, dims, fps):
+        def feeder(screen, dims, fps, pixel_format, filter_threads):
             return ['/usr/bin/python3', '-c',
                     f'import time,os;time.sleep(.12);os.write(1,bytes([{screen}])*384);time.sleep(3)']
 

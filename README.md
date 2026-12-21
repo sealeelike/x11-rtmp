@@ -93,6 +93,10 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 - Arrow keys / `Space` / `Enter`: switch tabs inside the tab bar, adjust sliders, toggle switches, or open menus
 - Audio percentage box: click to type a number (`0–150`), or hover and scroll (`±5%`)
 
+## Configuration
+
+Settings are saved to `~/.config/x11-rtmp/config.json`. For options without UI controls, see [docs/configuration.md](docs/configuration.md).
+
 ## Limitations
 
 - X11 only (Wayland is not supported)

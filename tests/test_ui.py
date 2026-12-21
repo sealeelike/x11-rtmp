@@ -218,9 +218,9 @@ class WindowTest(unittest.TestCase):
             zh = language == 'zh'
             self.assertIs(w.stream, stream)
             self.assertTrue(stream.requests.empty())
-            stream.capture.switch.assert_not_called()
+            stream.switch_source.assert_not_called()
             stream.mixer.configure.assert_not_called()
-            stream.close.assert_not_called()
+            stream.close_async.assert_not_called()
             self.assertEqual(w.state.get_text(), '直播中' if zh else 'Live')
             self.assertTrue(w.state.get_style_context().has_class('good'))
             self.assertFalse(w.state.get_style_context().has_class('bad'))
@@ -945,6 +945,7 @@ class WindowTest(unittest.TestCase):
         s.bridge.sample.return_value = FlowSample(2480000, 19200000, 420000, 1344, .75, 500)
         s.bridge.total = 84300000
         s.stats = Telemetry(speed=1, fps=30, dropped=2, updated=ui.time.monotonic())
+        s.submit.side_effect = lambda batch: Stream.submit(s, batch)
         s.closed.is_set.return_value = False
         with patch.object(ui, 'Stream', return_value=s) as create:
             w.start_stop()
@@ -966,7 +967,7 @@ class WindowTest(unittest.TestCase):
             stream = self.start_fake()
             self.assertTrue(w.capture_border.is_sensitive())
             w.screen.set_active_id('win')
-            stream.capture.switch.assert_called_once_with(w.monitors['win'], w.screen.get_active_text())
+            stream.switch_source.assert_called_once_with(w.monitors['win'], w.screen.get_active_text())
             track.assert_not_called()
             self.assertFalse(w.border.get_visible())
             with patch('x11_rtmp.capture_border.window_geometry', return_value=(80, 90, 640, 480)):
@@ -992,11 +993,11 @@ class WindowTest(unittest.TestCase):
         locked = (w.connection, w.encoder, w.size, w.fps, w.bitrate, w.preview)
         self.assertFalse(any(c.is_sensitive() for c in locked))
         w.screen.set_active_id('win')
-        stream.capture.switch.assert_called_once_with(w.monitors['win'], w.screen.get_active_text())
+        stream.switch_source.assert_called_once_with(w.monitors['win'], w.screen.get_active_text())
         w.brb.clicked()
-        self.assertEqual(stream.requests.get_nowait(), [('mute', True), ('brb', True)])
+        self.assertEqual(stream.requests.get_nowait()[0], [('mute', True), ('brb', True)])
         w.auto.set_active(False)
-        self.assertEqual(stream.requests.get_nowait(), [('mute', False)])
+        self.assertEqual(stream.requests.get_nowait()[0], [('mute', False)])
         w.stop()
         self.assertTrue(all(c.is_sensitive() for c in locked))
 
@@ -1084,7 +1085,7 @@ class WindowTest(unittest.TestCase):
             w.start.clicked()
             w.tick()
             timer.assert_not_called()
-        s.close.assert_called_once_with()
+        s.close_async.assert_called_once_with()
         self.assertFalse(w.border.get_visible())
         self.assertNotIn('Retrying', self.log_text())
 
@@ -1157,6 +1158,39 @@ class WindowTest(unittest.TestCase):
         self.assertIn('Stream stopped · Duration 00:05:12 · Sent 84.3 MB', text)
         self.assertNotIn(s.config.key, text)
 
+    def test_cancel_pending_resume(self):
+        w = self.window
+        w.brb.clicked()
+        s = self.start_fake()
+        s.capture.resume.return_value = False
+        w.brb.clicked()
+        self.assertTrue(w.brb.get_sensitive())
+        self.assertFalse(w.auto.get_sensitive() or w.mute.get_sensitive())
+        w.brb.clicked()
+        s.requests.put(None)
+        Stream.controls(s)
+        w.tick()
+        self.assertFalse(w.pending)
+        self.assertTrue(w.brb_active and s.mixer.muted)
+        self.assertNotIn('Could not resume', self.log_text())
+        self.assertNotIn('audio restored', self.log_text())
+
+    def test_failed_resume_keeps_card_and_mute(self):
+        w = self.window
+        s = self.start_fake()
+        s.capture.resume.return_value = False
+        for _ in range(2):
+            w.brb.clicked()
+            s.requests.put(None)
+            Stream.controls(s)
+            w.tick()
+        s.control.change.assert_called_once_with('brb', True)
+        self.assertIs(w.stream, s)
+        self.assertTrue(w.brb_active and w.brb.get_sensitive() and s.mixer.muted)
+        self.assertFalse(w.pending or w.mute.get_sensitive())
+        self.assertIn('BRB remains active', self.log_text())
+        self.assertNotIn('audio restored', self.log_text())
+
     def test_confirmed_controls(self):
         w = self.window
         s = self.start_fake()
@@ -1173,7 +1207,8 @@ class WindowTest(unittest.TestCase):
             w.brb.clicked()
             self.assertEqual(w.brb.get_label(), label)
             self.assertEqual(w.brb.get_style_context().has_class('warn'), active)
-            self.assertFalse(w.brb.get_sensitive())
+            self.assertEqual(w.brb.get_sensitive(), not active)  # Resume can be cancelled.
+            self.assertFalse(w.mute.get_sensitive())
             self.assertNotIn(message, self.log_text())
             confirm()
             s.control.change.assert_called_once_with('brb', active)
@@ -1203,7 +1238,7 @@ class WindowTest(unittest.TestCase):
         s.mixer.configure.assert_called_with(['usb'], {}, True)
         self.assertFalse(w.pending)
         w.screen.set_active_id('win')
-        screen, label = s.capture.switch.call_args.args
+        screen, label = s.switch_source.call_args.args
         self.assertEqual(label, screen.label('win'))
         s.events.put(('CTRL', f'Source switched → {ui.english(label)}'))
         w.tick()
