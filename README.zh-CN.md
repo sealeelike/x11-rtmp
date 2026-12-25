@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-轻量 Linux X11 桌面 RTMP 推流器，内置代理转发、VAAPI 硬编与多通道音频混音。
+轻量 Linux X11 桌面 RTMP/RTMPS 推流器，内置代理转发、VAAPI 硬编与多通道音频混音。
 
 <p align="center">
   <img src="docs/screenshots/overview.png" alt="X11 RTMP 总览" width="100%" />
@@ -56,7 +56,8 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ### 网络与代理
 
-- SOCKS5 / HTTP 代理与直连
+- 支持 RTMP 与加密 RTMPS（TLS 证书校验）
+- SOCKS5 / HTTP 代理与直连推流
 - 真实流健康状态指示
 - 断流自动重连
 

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-Lightweight Linux X11 RTMP desktop streamer with built-in proxy, VAAPI, and multi-channel audio mixer.
+Lightweight Linux X11 RTMP/RTMPS desktop streamer with built-in proxy, VAAPI, and multi-channel audio mixer.
 
 <p align="center">
   <img src="docs/screenshots/overview.png" alt="X11 RTMP overview" width="100%" />
@@ -56,7 +56,8 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
 
 ### Network & Proxy
 
-- SOCKS5 / HTTP proxy and direct RTMP
+- RTMP and verified RTMPS (TLS)
+- SOCKS5 / HTTP proxy and direct streaming
 - Real-flow network health indicator
 - Automatic reconnect on disconnect
 
