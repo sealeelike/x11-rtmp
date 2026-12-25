@@ -170,8 +170,15 @@ class ConfigTest(unittest.TestCase):
             self.assertEqual(brb.image_path(str(legacy)), legacy)
             self.assertEqual(brb.image_path(name), Path(d) / 'assets/brb-default.png')
 
+    def test_server_ports(self):
+        for scheme, port, expected in [('rtmp', '', 1935), ('rtmps', '', 443),
+                                       ('RTmPS', ':1936', 1936), ('RTMP', ':443', 443)]:
+            with self.subTest(scheme=scheme):
+                config = Config(server=f'{scheme}://video.example.com{port}/Live/')
+                self.assertEqual(config.target(), ('video.example.com', expected, '/Live'))
+
     def test_validation(self):
-        for url in ('https://host/live', 'rtmp://host', 'rtmp://bad:70000/app',
+        for url in ('https://host/live', 'rtmps://host:0/live', 'rtmp://host', 'rtmp://bad:70000/app',
                     'rtmp://foo@host/live', 'rtmp://server\r\n/live'):
             with self.assertRaises(ValueError):
                 Config(server=url, key='dummy').validate()

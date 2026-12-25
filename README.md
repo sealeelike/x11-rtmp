@@ -72,7 +72,7 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
    - Or run from source after installing dependencies above: `./x11-rtmp` (`./install-launcher.sh` adds a menu entry)
 2. Configure connection:
    1. Open **Connection**
-   2. Enter RTMP server URL (e.g. PeerTube: `rtmp://peertube.example.com:1935/live`)
+   2. Enter the server URL: `rtmp://peertube.example.com:1935/live` or `rtmps://video.example.com/live` (verified TLS, default port 443)
    3. Enter stream key
    4. Select `SOCKS5`, `HTTP`, or `Direct`
 3. Select sources:

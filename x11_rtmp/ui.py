@@ -828,6 +828,7 @@ class Window(Gtk.Window):
         cfg = self.cfg
         self.server = Gtk.Entry(text=cfg.server, hexpand=True,
                                 placeholder_text='rtmp://peertube.example.com:1935/live')
+        self.server.set_tooltip_text('rtmp:// (1935) · rtmps:// (443)')
         self.key = Gtk.Entry(text=cfg.key, visibility=False, hexpand=True)
         self.bind_text(self.key.set_placeholder_text, 'key')
         self.key.set_icon_from_icon_name(Gtk.EntryIconPosition.SECONDARY, 'view-reveal-symbolic')

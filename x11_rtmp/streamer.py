@@ -4,6 +4,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from .audio_mixer import AudioMixer
 from .brb import image_path
@@ -111,9 +112,12 @@ class Stream:
         self.mixer = AudioMixer(initial.pop('mute', config.mute), config=config)
         self.threads = []
         try:
+            server = urlsplit(config.server.rstrip('/'))
             self.bridge = Bridge((host, port), config.proxy, config.proxy_endpoint(),
-                                 target_bps=config.bitrate * 1000)
-            output = ['-rtmp_tcurl', config.server.rstrip('/'), '-rtmp_app', path[1:],
+                                 target_bps=config.bitrate * 1000, tls=server.scheme == 'rtmps',
+                                 events=self.events)
+            # Only the transport is loopback; RTMP connect names the real server.
+            output = ['-rtmp_tcurl', server.geturl(), '-rtmp_app', path[1:],
                       f'rtmp://127.0.0.1:{self.bridge.port}{path}/{config.key}']
             if initial.get('brb'):
                 self.capture.suspend()

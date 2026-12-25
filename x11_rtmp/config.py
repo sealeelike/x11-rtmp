@@ -74,11 +74,11 @@ class Config:
     def target(self):
         try:
             url = urlsplit(self.server.rstrip('/'))
-            if (url.scheme != 'rtmp' or not url.hostname or url.username is not None
+            if (url.scheme not in ('rtmp', 'rtmps') or not url.hostname or url.username is not None
                     or not url.path or url.query or url.fragment or url.port == 0
                     or any(ord(c) <= 32 for c in self.server)):
                 raise ValueError
-            return url.hostname, url.port or 1935, url.path
+            return url.hostname, url.port or (443 if url.scheme == 'rtmps' else 1935), url.path
         except ValueError:
             raise ValueError(t('invalid_url')) from None
 

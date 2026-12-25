@@ -72,7 +72,7 @@ sudo apt install python3 python3-gi python3-gi-cairo gir1.2-gtk-3.0 \
    - 或安装上方依赖后从源码运行：`./x11-rtmp`（可选运行 `./install-launcher.sh` 添加应用菜单）
 2. 配置推流连接：
    1. 打开 **连接** 页
-   2. 填入 RTMP 服务器地址（以 PeerTube 为例：`rtmp://peertube.example.com:1935/live`）
+   2. 填入服务器地址，例如 `rtmp://peertube.example.com:1935/live` 或 `rtmps://video.example.com/live`（验证 TLS 证书，默认端口 443）
    3. 填入推流密钥
    4. 选择代理模式（`SOCKS5` / `HTTP` / `直连`）
 3. 选择音视频来源：
